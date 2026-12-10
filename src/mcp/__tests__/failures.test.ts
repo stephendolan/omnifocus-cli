@@ -25,7 +25,7 @@ describe('MCP tool failures', () => {
       const [{ text }] = result.content as { text: string }[];
       return { isError: result.isError === true, body: JSON.parse(text) };
     }
-    return { ...fake, call, lines };
+    return { ...fake, call, client, lines };
   }
 
   it('returns a missing object as the typed error the CLI prints', async () => {
@@ -58,6 +58,100 @@ describe('MCP tool failures', () => {
         },
       },
     });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps Complete with last action unless a task or project update explicitly changes it', async () => {
+    const { call } = await connect();
+    for (const kind of ['task', 'project']) {
+      const created = await call(`create_${kind}`, {
+        name: `Scratch ${kind}`,
+        completedByChildren: true,
+      });
+      expect(created).toMatchObject({ isError: false, body: { completedByChildren: true } });
+      const idOrName = created.body.id;
+      expect(await call(`update_${kind}`, { idOrName, note: 'Keep the setting' })).toMatchObject({
+        isError: false,
+        body: { completedByChildren: true },
+      });
+      expect(await call(`get_${kind}`, { idOrName })).toMatchObject({
+        isError: false,
+        body: { completedByChildren: true },
+      });
+      expect(await call(`update_${kind}`, { idOrName, completedByChildren: false })).toMatchObject({
+        isError: false,
+        body: { completedByChildren: false },
+      });
+      expect(await call(`get_${kind}`, { idOrName })).toMatchObject({
+        isError: false,
+        body: { completedByChildren: false },
+      });
+    }
+  });
+
+  it('rejects the setting on a single-action list before changing any fields', async () => {
+    const { call } = await connect();
+    const unsupported = {
+      isError: true,
+      body: {
+        error: {
+          code: 'invalid',
+          changes: 'none',
+          detail: expect.stringContaining('single-action'),
+        },
+      },
+    };
+    expect(
+      await call('create_project', {
+        name: 'Rejected list',
+        type: 'single-action',
+        completedByChildren: false,
+      })
+    ).toMatchObject(unsupported);
+    expect(await call('get_project', { idOrName: 'Rejected list' })).toMatchObject({
+      isError: true,
+      body: { error: { code: 'not_found' } },
+    });
+    const { body } = await call('create_project', { name: 'List', type: 'single-action' });
+    const idOrName = body.id;
+    for (const tool of ['update_project', 'update_task']) {
+      expect(
+        await call(tool, { idOrName, name: 'Rejected change', completedByChildren: true })
+      ).toMatchObject(unsupported);
+    }
+    expect(await call('get_project', { idOrName })).toMatchObject({
+      isError: false,
+      body: { name: 'List', type: 'single-action', completedByChildren: false },
+    });
+    expect(
+      await call('update_project', { idOrName, type: 'parallel', completedByChildren: true })
+    ).toMatchObject({
+      isError: false,
+      body: { type: 'parallel', completedByChildren: true },
+    });
+  });
+
+  it('rejects malformed or conflicting task placements at the tool boundary', async () => {
+    const { client, execute } = await connect();
+    async function expectInvalid(name: string, args: Record<string, unknown>) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: 'text', text: expect.stringContaining('-32602') }],
+      });
+    }
+    for (const placement of [
+      { parent: '' },
+      { parent: null },
+      { parentTaskId: 'p' },
+      { parent: 'p', project: null },
+    ]) {
+      await expectInvalid('create_task', { name: 'Child', ...placement });
+      await expectInvalid('update_task', { idOrName: 'Child', ...placement });
+    }
+    for (const ordering of [{ before: 'a' }, { after: 'a' }]) {
+      await expectInvalid('update_task', { idOrName: 'Child', parent: 'p', ...ordering });
+    }
     expect(execute).not.toHaveBeenCalled();
   });
 

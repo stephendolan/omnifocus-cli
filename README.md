@@ -36,11 +36,13 @@ of task list --completed            # Include completed
 
 of task create "Name" [options]
   --project <name>                  # Assign to project
+  --parent <idOrName>               # Create under an existing task
   --tag <tags...>                   # Add tags
   --due <YYYY-MM-DD>                # Set due date
   --defer <YYYY-MM-DD>              # Set defer date
   --planned <YYYY-MM-DD>            # Set planned date
   --flagged                         # Flag the task
+  --complete-with-last-action <true|false>
   --estimate <minutes>              # Time estimate, in whole minutes
   --note <text>                     # Add note
 
@@ -48,7 +50,9 @@ of task update <name|id> [options]
   --complete / --incomplete         # Mark completed/incomplete
   --drop / --undrop                 # Mark dropped/restore to active
   --flag / --unflag                 # Toggle flag
+  --complete-with-last-action <true|false>
   --name <new-name>                 # Rename
+  --parent <idOrName>               # Move under an existing task
   --project/--tag/--due/--defer/--planned  # Same as create
 
 of task view <name|id>              # View details
@@ -67,9 +71,11 @@ of project create "Name" [options]
   --folder <name>                   # Assign to folder
   --tag <tags...>                   # Add tags
   --sequential                      # Sequential project
+  --complete-with-last-action <true|false>
   --note <text>                     # Add note
 
 of project view <name|id>           # View details
+of project update <name|id> --complete-with-last-action <true|false>
 of project delete <name|id>         # Delete project
 ```
 
@@ -99,6 +105,8 @@ of tag delete <name>                # Delete tag
 of inbox list                       # List remaining inbox tasks and subtasks
 of inbox count                      # Count remaining inbox tasks
 of inbox add "Task name"            # Add task to inbox
+of task create "Child" --parent "Inbox group"
+of task update "Existing capture" --parent "Inbox group"
 ```
 
 ### Perspectives
@@ -326,6 +334,18 @@ and tag cycles fail. `update_task.project` accepts a project ID or unique name;
 and so does naming the project or inbox a task is already at the top of; a task
 nested under another task moves to the top level.
 
+`create_task` and `update_task` accept `parent`, the ID or unique name of an
+existing task in the Inbox or in a project. They append to that task's direct
+children. Selecting the current parent preserves sibling order. Use one of
+`parent`, `project`, `before`, or `after` per request. `parent` requires a
+nonempty task reference. Moving a task under itself or a descendant fails.
+Use `project` for the project root or the top of the Inbox.
+
+`get_task`, `list_inbox`, and other task results expose `parentTaskId` and the
+ordered `childTaskIds` of direct children. Child IDs include completed and
+dropped children, which can be fetched with `get_task`. `list_inbox` lists
+remaining tasks and subtasks. Inbox tasks have `projectId: null` at every depth.
+
 To reorder a project, pass either `before` or `after` to `update_project`, or
 use `of project update <idOrName> --before <anchor>` or `--after <anchor>`.
 The anchor must resolve by ID or exact unique name to another project in the
@@ -340,6 +360,15 @@ contradictory arguments fail. Converting a single-action list to sequential
 requires explicit `type: "sequential"` or `singleActionList: false`. Project
 responses include `type`, `singleActionList`, and `folderId`; task responses add
 `projectId` and `parentTaskId`, and tag responses add `parentId`.
+
+Set **Complete with last action** with `completedByChildren: true` or
+`completedByChildren: false` in `create_task`, `update_task`, `create_project`,
+and `update_project`. The CLI equivalent is `--complete-with-last-action true`
+or `--complete-with-last-action false` on task and project create and update.
+Omitting the option preserves OmniFocus's value. `get_task`, `get_project`,
+and the CLI `view` commands report the current value as `completedByChildren`.
+You can set it on a task before adding children. Explicit writes on a
+single-action list or its root task return an error.
 
 Project status includes `done`, distinct from `dropped`. Project updates also
 accept `completed: true` (done) or `false` (active). Explicit status filters include

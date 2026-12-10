@@ -6,6 +6,10 @@ export const projectStatus = z.enum(['active', 'on hold', 'dropped', 'done']);
 const tagStatus = z.enum(['active', 'on hold', 'dropped']);
 const location = z.string().nullable().optional();
 const name = z.string().min(1);
+const completedByChildren = z
+  .boolean()
+  .optional()
+  .describe('Complete with last action. Omit to leave the setting alone.');
 const date = z
   .string()
   .nullable()
@@ -23,11 +27,13 @@ const taskFields = {
   name: name.optional(),
   note: z.string().optional(),
   project: location,
+  parent: name.optional().describe('Parent task ID or unique name, in the Inbox or a project'),
   tags: z.array(z.string()).optional(),
   defer: date,
   due: date,
   planned: date,
   flagged: z.boolean().optional(),
+  completedByChildren,
   estimatedMinutes: z.number().int().nonnegative().optional(),
 };
 const projectFields = {
@@ -39,6 +45,9 @@ const projectFields = {
   status: projectStatus.optional(),
   type: z.enum(['parallel', 'sequential', 'single-action']).optional(),
   singleActionList: z.boolean().optional(),
+  completedByChildren: completedByChildren.describe(
+    'Complete with last action. Unavailable for single-action lists. Omit to leave the setting alone.'
+  ),
 };
 function projectConflicts(value: z.infer<typeof projectUpdate>, ctx: z.RefinementCtx) {
   if (
@@ -60,7 +69,18 @@ function projectConflicts(value: z.infer<typeof projectUpdate>, ctx: z.Refinemen
     ctx.addIssue({ code: 'custom', message: 'Conflicting project type arguments' });
   }
 }
-export const taskCreate = z.strictObject({ ...taskFields, name });
+function taskPlacementConflicts(
+  value: { parent?: string; project?: string | null },
+  ctx: z.RefinementCtx
+) {
+  if (value.parent !== undefined && value.project !== undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Placement cannot combine parent and project' });
+  }
+}
+
+export const taskCreate = z
+  .strictObject({ ...taskFields, name })
+  .superRefine(taskPlacementConflicts);
 export const taskUpdate = z
   .strictObject({
     ...taskFields,
@@ -70,16 +90,19 @@ export const taskUpdate = z
     after: z.string().min(1).optional(),
   })
   .superRefine((value, ctx) => {
+    taskPlacementConflicts(value, ctx);
     if (
       (value.before !== undefined && value.after !== undefined) ||
       ((value.before !== undefined || value.after !== undefined) &&
         (value.project !== undefined ||
+          value.parent !== undefined ||
           value.completed !== undefined ||
           value.dropped !== undefined))
     ) {
       ctx.addIssue({
         code: 'custom',
-        message: 'Ordering cannot combine before/after or project/completed/dropped arguments',
+        message:
+          'Ordering cannot combine before/after or parent/project/completed/dropped arguments',
       });
     }
   });

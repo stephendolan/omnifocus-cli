@@ -316,6 +316,93 @@ describe('hierarchy mutations', () => {
     expect(p.sequential).toBe(true);
   });
 
+  it('nests tasks, preserves their children, and supports other edits inside an Inbox group', async () => {
+    const { of, Tag } = fakeOmniFocus();
+    new Tag('Review');
+    const group = await of.createTask({ name: 'Group' });
+    const child = await of.createTask({ name: 'Child', parent: group.name });
+    const moved = await of.createTask({ name: 'Moved' });
+    const grandchild = await of.createTask({ name: 'Grandchild', parent: moved.id });
+    await of.updateTask(moved.id, { parent: group.id });
+    expect(await of.getTask(group.id)).toMatchObject({
+      projectId: null,
+      parentTaskId: null,
+      childTaskIds: [child.id, moved.id],
+    });
+    expect(await of.listInboxTasks()).toMatchObject([
+      { id: group.id },
+      { id: child.id, parentTaskId: group.id, projectId: null },
+      { id: moved.id, parentTaskId: group.id, childTaskIds: [grandchild.id] },
+      { id: grandchild.id, parentTaskId: moved.id, projectId: null },
+    ]);
+
+    await of.updateTask(child.id, { after: moved.id, tags: ['Review'] });
+    await of.updateTask(moved.id, { parent: group.id });
+    expect((await of.getTask(group.id)).childTaskIds).toEqual([moved.id, child.id]);
+    expect(await of.updateTask(child.id, { completed: true })).toMatchObject({
+      completed: true,
+      parentTaskId: group.id,
+      tags: ['Review'],
+    });
+    expect((await of.listInboxTasks()).map(({ id }) => id)).toEqual([
+      group.id,
+      moved.id,
+      grandchild.id,
+    ]);
+    expect((await of.getTask(group.id)).childTaskIds).toEqual([moved.id, child.id]);
+    expect(await of.updateTask(moved.id, { project: null })).toMatchObject({
+      parentTaskId: null,
+      childTaskIds: [grandchild.id],
+    });
+  });
+
+  it('rejects self-parenting, cycles, and invalid parent references before writing', async () => {
+    const { of } = fakeOmniFocus();
+    const parent = await of.createTask({ name: 'Parent' });
+    const child = await of.createTask({ name: 'Child', parent: parent.id });
+    const grandchild = await of.createTask({ name: 'Grandchild', parent: child.id });
+    const project = await of.createProject({ name: 'Project' });
+    await of.createTask({ name: parent.name });
+    for (const [reference, code] of [
+      [parent.id, 'invalid'],
+      [grandchild.id, 'invalid'],
+      [project.id, 'invalid'],
+      [parent.name, 'ambiguous'],
+      ['missing', 'not_found'],
+    ]) {
+      expect(
+        await failure(of.updateTask(parent.id, { parent: reference, note: 'edit' }))
+      ).toMatchObject({ code, changes: 'none' });
+    }
+    expect(await of.getTask(parent.id)).toMatchObject({
+      parentTaskId: null,
+      childTaskIds: [child.id],
+      note: null,
+    });
+    expect(
+      await failure(of.createTask({ name: 'Missing child', parent: 'missing' }))
+    ).toMatchObject({ code: 'not_found', changes: 'none' });
+    expect(await of.searchTasks('Missing child')).toEqual([]);
+    expect(await failure(of.updateTask(project.id, { parent: parent.id }))).toMatchObject({
+      code: 'invalid',
+      changes: 'none',
+    });
+  });
+
+  it('restores a task and its sibling order when a later field fails after reparenting', async () => {
+    const { of, Tag, Task } = fakeOmniFocus();
+    const original = new Task('Original');
+    const moved = new Task('Moved', original);
+    const next = new Task('Next', original);
+    const group = await of.createTask({ name: 'Destination' });
+    new Tag('Review');
+    Object.defineProperty(moved, 'addTag', { value: () => {} });
+    const error = await failure(of.updateTask(idOf(moved), { parent: group.id, tags: ['Review'] }));
+    expect(error).toMatchObject({ code: 'verification_failed', changes: 'none' });
+    expect((await of.getTask(idOf(original))).childTaskIds).toEqual([idOf(moved), idOf(next)]);
+    expect((await of.getTask(group.id)).childTaskIds).toEqual([]);
+  });
+
   it('moves a task between the inbox and a project when every inbox read is a new wrapper', async () => {
     const { of, Project, Task, context } = fakeOmniFocus();
     expect(context.inbox).not.toBe(context.inbox);

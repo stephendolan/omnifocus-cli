@@ -1,6 +1,6 @@
 import { Command, Option } from 'commander';
 import { outputJson } from '../lib/output.js';
-import { withErrorHandling } from '../lib/command-utils.js';
+import { parseBoolean, withErrorHandling } from '../lib/command-utils.js';
 import { OmniFocus } from '../lib/omnifocus.js';
 import type { ProjectFilters, UpdateProjectOptions } from '../types.js';
 
@@ -38,6 +38,7 @@ export function createProjectCommand(): Command {
     .option('--status <status>', 'Set status (active, on hold, dropped, done)')
     .option('--type <type>', 'Project type: parallel, sequential, single-action')
     .option('--single-action-list', 'Use single-action list type')
+    .option('--complete-with-last-action <true|false>', 'Set Complete with last action')
     .action(
       withErrorHandling(async (name, options) => {
         const of = new OmniFocus();
@@ -49,6 +50,10 @@ export function createProjectCommand(): Command {
           sequential: options.sequential,
           type: options.type,
           singleActionList: options.singleActionList,
+          completedByChildren: parseBoolean(
+            options.completeWithLastAction,
+            '--complete-with-last-action'
+          ),
           status: options.status,
         });
         outputJson(project);
@@ -71,12 +76,17 @@ export function createProjectCommand(): Command {
     .option('--status <status>', 'Set status (active, on hold, dropped, done)')
     .option('--type <type>', 'Project type: parallel, sequential, single-action')
     .option('--single-action-list', 'Use single-action list type')
+    .option('--complete-with-last-action <true|false>', 'Set Complete with last action')
     .action(
       withErrorHandling(async (idOrName, options) => {
         const of = new OmniFocus();
         const updates: UpdateProjectOptions = {
           ...(options.complete && { completed: true }),
           ...(options.incomplete && { completed: false }),
+          completedByChildren: parseBoolean(
+            options.completeWithLastAction,
+            '--complete-with-last-action'
+          ),
           ...(options.type !== undefined && { type: options.type }),
           ...(options.singleActionList !== undefined && {
             singleActionList: options.singleActionList,

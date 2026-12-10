@@ -35,11 +35,13 @@ export interface TaskChanges {
   name?: string;
   note?: string;
   project?: string | null;
+  parent?: string;
   tags?: string[];
   defer?: string | null;
   due?: string | null;
   planned?: string | null;
   flagged?: boolean;
+  completedByChildren?: boolean;
   estimatedMinutes?: number;
   completed?: boolean;
   dropped?: boolean;
@@ -56,6 +58,7 @@ export interface ProjectChanges {
   status?: ProjectStatusName;
   type?: ProjectTypeName;
   singleActionList?: boolean;
+  completedByChildren?: boolean;
   completed?: boolean;
   before?: string;
   after?: string;
@@ -394,12 +397,14 @@ export function serializeTask(task: Task) {
     name: task.name,
     note: task.note || null,
     completed: task.completed,
+    completedByChildren: task.completedByChildren,
     dropped: Boolean(task.dropDate),
     effectivelyActive: task.effectiveActive,
     flagged: task.flagged,
     project: containingProject ? containingProject.name : null,
     projectId: containingProject ? containingProject.id.primaryKey : null,
     parentTaskId: parent && !isTopLevel ? parent.id.primaryKey : null,
+    childTaskIds: task.tasks.map((child) => child.id.primaryKey),
     tags: task.tags.map((tag) => tag.name),
     defer: isoDate(task.deferDate),
     due: isoDate(task.dueDate),
@@ -423,6 +428,7 @@ export function serializeProject(project: Project) {
     sequential: project.sequential,
     type: projectType(project),
     singleActionList: Boolean(project.containsSingletonActions),
+    completedByChildren: project.completedByChildren,
     folderId: parentFolder ? parentFolder.id.primaryKey : null,
     taskCount: allTasks.length,
     remainingCount: allTasks.filter((task) => !task.completed).length,
@@ -550,6 +556,20 @@ export function propertyWrite<T extends object, K extends keyof T>(
       return target[key] === original;
     },
   };
+}
+
+export function completedByChildrenWrite(
+  target: Task | Project,
+  value: boolean,
+  singleActionList: boolean
+): ReversibleWrite {
+  if (singleActionList) {
+    fail('invalid', 'Complete with last action is unavailable for single-action lists');
+  }
+  if (typeof target.completedByChildren !== 'boolean') {
+    fail('invalid', 'OmniFocus does not expose Complete with last action for this object');
+  }
+  return propertyWrite(target, 'completedByChildren', value, 'completedByChildren');
 }
 
 /**
@@ -689,57 +709,67 @@ export function areSiblings(a: Task, b: Task): boolean {
   return a.inInbox && b.inInbox;
 }
 
-/** Puts a task back before the sibling that followed it, or at the end of its old parent. */
-export function restoreTaskPlacement(task: Task, parent: Task | null, next: Task | null): void {
-  moveTasks([task], next ? next.before : parent ? parent.ending : inbox.ending);
+export function taskPosition(parent: Task | null): Task.ChildInsertionLocation {
+  return parent?.ending ?? inbox.ending;
 }
 
-export function taskProjectWrite(task: Task, project: Project | null): ReversibleWrite {
-  const originalParent = task.parent;
-  const originalNext = nextSibling(task);
-  // Moving a task to the container it is already at the top of would send it to the end.
-  const alreadyThere = project
-    ? !!originalParent && sameObject(originalParent, project.task)
-    : task.inInbox;
-  return {
-    field: 'project',
-    apply() {
-      if (!alreadyThere) moveTasks([task], project ? project.ending : inbox.ending);
-    },
-    verify() {
-      return sameObject(task.containingProject, project);
-    },
-    undo() {
-      if (!alreadyThere) restoreTaskPlacement(task, originalParent, originalNext);
-    },
-    undone() {
-      return sameObject(task.parent, originalParent) && sameObject(nextSibling(task), originalNext);
-    },
-  };
+export function hasTaskParent(task: Task, parent: Task | null): boolean {
+  return sameObject(task.parent, parent) && (parent !== null || task.inInbox);
 }
 
-export function taskOrderWrite(task: Task, anchor: Task, before: boolean): ReversibleWrite {
+export function resolveTaskParent(
+  changes: Pick<TaskChanges, 'parent' | 'project'>
+): Task | null | undefined {
+  if (changes.parent !== undefined) {
+    const parent = resolveTask(changes.parent);
+    if (isProjectRoot(parent)) {
+      fail('invalid', 'Use project to place a task directly in a project');
+    }
+    return parent;
+  }
+  if (changes.project === undefined) return undefined;
+  return changes.project ? resolveProject(changes.project).task : null;
+}
+
+export function taskPlacementWrite(
+  task: Task,
+  destination:
+    | { parent: Task | null; field: 'parent' | 'project' }
+    | { anchor: Task; before: boolean }
+): ReversibleWrite {
   const originalParent = task.parent;
   const originalNext = nextSibling(task);
+  const alreadyThere = 'parent' in destination && hasTaskParent(task, destination.parent);
+  function isPlaced(): boolean {
+    if ('parent' in destination) return hasTaskParent(task, destination.parent);
+    const { anchor, before } = destination;
+    if (!areSiblings(task, anchor)) return false;
+    const siblings = siblingTasks(task);
+    const anchorIndex = indexOfObject(siblings, anchor);
+    return (
+      anchorIndex !== -1 && sameObject(siblings[anchorIndex + (before ? -1 : 1)] ?? null, task)
+    );
+  }
+  function isRestored(): boolean {
+    return hasTaskParent(task, originalParent) && sameObject(nextSibling(task), originalNext);
+  }
   return {
-    field: 'order',
+    field: 'parent' in destination ? destination.field : 'order',
     apply() {
-      moveTasks([task], before ? anchor.before : anchor.after);
+      if (alreadyThere) return;
+      const position =
+        'parent' in destination
+          ? taskPosition(destination.parent)
+          : destination.before
+            ? destination.anchor.before
+            : destination.anchor.after;
+      moveTasks([task], position);
     },
-    verify() {
-      const siblings = siblingTasks(task);
-      const taskIndex = indexOfObject(siblings, task);
-      const anchorIndex = indexOfObject(siblings, anchor);
-      return (
-        taskIndex !== -1 && anchorIndex !== -1 && taskIndex === anchorIndex + (before ? -1 : 1)
-      );
-    },
+    verify: isPlaced,
     undo() {
-      restoreTaskPlacement(task, originalParent, originalNext);
+      if (!alreadyThere) moveTasks([task], originalNext?.before ?? taskPosition(originalParent));
     },
-    undone() {
-      return sameObject(task.parent, originalParent) && sameObject(nextSibling(task), originalNext);
-    },
+    undone: isRestored,
   };
 }
 
@@ -778,12 +808,12 @@ export function applyTaskChanges(task: Task, changes: TaskChanges): void {
       'Repeating task completion requires occurrence-aware handling; no changes applied'
     );
   }
-  const project =
-    changes.project === undefined
-      ? undefined
-      : changes.project
-        ? resolveProject(changes.project)
-        : null;
+  const parent = resolveTaskParent(changes);
+  for (let current = parent; current; current = current.parent) {
+    if (sameObject(current, task)) {
+      fail('invalid', 'Cannot move a task under itself or its descendant');
+    }
+  }
   const anchorId = changes.before ?? changes.after;
   let anchor: Task | undefined;
   if (anchorId !== undefined) {
@@ -801,6 +831,11 @@ export function applyTaskChanges(task: Task, changes: TaskChanges): void {
   if (changes.flagged !== undefined) {
     writes.push(propertyWrite(task, 'flagged', changes.flagged, 'flagged'));
   }
+  if (changes.completedByChildren !== undefined) {
+    const singleActionList =
+      isProjectRoot(task) && Boolean(task.containingProject?.containsSingletonActions);
+    writes.push(completedByChildrenWrite(task, changes.completedByChildren, singleActionList));
+  }
   if (changes.estimatedMinutes !== undefined) {
     writes.push(
       propertyWrite(task, 'estimatedMinutes', changes.estimatedMinutes, 'estimatedMinutes')
@@ -813,8 +848,17 @@ export function applyTaskChanges(task: Task, changes: TaskChanges): void {
   if (changes.planned !== undefined) {
     writes.push(dateWrite(task, 'plannedDate', changes.planned, 'planned'));
   }
-  if (project !== undefined) writes.push(taskProjectWrite(task, project));
-  if (anchor) writes.push(taskOrderWrite(task, anchor, changes.before !== undefined));
+  if (parent !== undefined) {
+    writes.push(
+      taskPlacementWrite(task, {
+        parent,
+        field: changes.parent === undefined ? 'project' : 'parent',
+      })
+    );
+  }
+  if (anchor) {
+    writes.push(taskPlacementWrite(task, { anchor, before: changes.before !== undefined }));
+  }
   if (requestedTags) {
     writes.push(tagsWrite(task, (tag) => task.addTag(tag, null), requestedTags));
   }
@@ -939,13 +983,14 @@ export function applyProjectChanges(project: Project, changes: ProjectChanges): 
   if (changes.name !== undefined) writes.push(propertyWrite(project, 'name', changes.name, 'name'));
   if (changes.note !== undefined) writes.push(noteWrite(project, changes.note));
 
+  let singleAction = Boolean(project.containsSingletonActions);
   if (
     changes.type !== undefined ||
     changes.singleActionList !== undefined ||
     changes.sequential !== undefined
   ) {
     if (
-      project.containsSingletonActions &&
+      singleAction &&
       changes.sequential === true &&
       changes.type === undefined &&
       changes.singleActionList !== false
@@ -955,10 +1000,10 @@ export function applyProjectChanges(project: Project, changes: ProjectChanges): 
         'Single-action lists require type: sequential or singleActionList: false to convert'
       );
     }
-    const singleAction =
+    singleAction =
       changes.type !== undefined
         ? changes.type === 'single-action'
-        : (changes.singleActionList ?? Boolean(project.containsSingletonActions));
+        : (changes.singleActionList ?? singleAction);
     const sequential =
       changes.type !== undefined
         ? changes.type === 'sequential'
@@ -969,6 +1014,9 @@ export function applyProjectChanges(project: Project, changes: ProjectChanges): 
     writes.push(
       propertyWrite(project, 'containsSingletonActions', singleAction, 'singleActionList')
     );
+  }
+  if (changes.completedByChildren !== undefined) {
+    writes.push(completedByChildrenWrite(project, changes.completedByChildren, singleAction));
   }
 
   const status =
@@ -1094,16 +1142,20 @@ export function getTask(args: { idOrName: string }) {
 }
 
 export function createTask(args: TaskChanges & { name: string }) {
-  const project = args.project ? resolveProject(args.project) : null;
-  args.tags?.forEach(findTag);
-  const task = new Task(args.name, project ?? inbox.ending);
-  // The project was resolved above; naming it by ID keeps it from being looked up by name again.
-  const changes = { ...args, project: project ? project.id.primaryKey : args.project };
+  const { parent, project, ...changes } = args;
+  const destination = resolveTaskParent({ parent, project }) ?? null;
+  changes.tags?.forEach(findTag);
+  const task = new Task(changes.name, taskPosition(destination));
   finishCreated(
     task,
     () => flattenedTasks,
     'task',
-    () => applyTaskChanges(task, changes)
+    () => {
+      if (!hasTaskParent(task, destination)) {
+        fail('verification_failed', 'OmniFocus did not create the task in the requested location');
+      }
+      applyTaskChanges(task, changes);
+    }
   );
   return serializeTask(task);
 }
@@ -1112,6 +1164,7 @@ export function updateTask(args: { idOrName: string; changes: TaskChanges }) {
   const task = resolveTask(args.idOrName);
   const placement =
     args.changes.project !== undefined ||
+    args.changes.parent !== undefined ||
     args.changes.before !== undefined ||
     args.changes.after !== undefined;
   if (isProjectRoot(task)) {

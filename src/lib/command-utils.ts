@@ -1,4 +1,4 @@
-import { handleError } from './errors.js';
+import { handleError, OmniFocusCliError } from './errors.js';
 
 /**
  * Parses a numeric option. A blank value becomes NaN, which validation
@@ -6,6 +6,13 @@ import { handleError } from './errors.js';
  */
 export function parseNumber(value: string): number {
   return value.trim() === '' ? Number.NaN : Number(value);
+}
+
+export function parseBoolean(value: string | undefined, option: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new OmniFocusCliError(`${option} requires true or false`, 400);
 }
 
 export function withErrorHandling<T extends unknown[], R>(
