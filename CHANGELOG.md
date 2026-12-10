@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.17.0
+
+- `of mcp --scopes <file>` gives each caller Cloudflare Access admits the scope its entry names: the whole database, or read or read-write access to a set of folders. A caller the file does not name is refused with 403.
+- A caller limited to folders sees only those folders, the folders and projects beneath them, and those projects' tasks; anything else fails as `not_found`, exactly as a missing object does. It cannot read the Inbox, use perspectives, or create, change, or delete tags, and a task it creates without a destination goes to the Inbox marked with its scope.
+- New error code `forbidden` (403, `changes: none`) for a request a scope does not allow on an object the caller can see.
+- `--check-scopes` validates a scope file without contacting OmniFocus, and `--scope <name>` serves every request under one entry.
+- The listener's startup line names its scoping, and a listener with Access logs each principal's first request and every refusal.
+
 ## 2.16.0
 
 - Read and set Complete with last action on tasks and projects with `completedByChildren` in MCP and `--complete-with-last-action <true|false>` in the CLI.
