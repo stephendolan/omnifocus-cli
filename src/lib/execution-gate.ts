@@ -24,6 +24,7 @@ const ANSWERED = new Set([
   'partial_write',
   'script_error',
   'expired',
+  'forbidden',
 ]);
 
 /**

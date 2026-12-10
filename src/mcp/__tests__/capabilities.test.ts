@@ -7,10 +7,17 @@ import { AutomationPermissionError } from '../../lib/consent.js';
 import packageJson from '../../../package.json' with { type: 'json' };
 import { createMcpServer } from '../server.js';
 import type { CapabilityMode } from '../capabilities.js';
+import type { AccessScope } from '../../lib/scope.js';
+import { FULL_ONLY_TOOLS, SCOPED_READ_TOOLS, SCOPED_WRITE_TOOLS } from './fixtures/scoped-tools.js';
 
-async function connect(mode: CapabilityMode = 'full', omniFocus = new OmniFocus()) {
+async function connect(
+  mode: CapabilityMode = 'full',
+  omniFocus = new OmniFocus(),
+  scope?: AccessScope,
+  log?: (line: string) => void
+) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createMcpServer({ mode, omniFocus });
+  const server = createMcpServer({ mode, omniFocus, scope, log });
   const client = new Client({ name: 'test', version: '1' });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -256,6 +263,114 @@ describe('capability modes', () => {
     expect((await call('create_folder', { name: 'Child', parent: parent.id })).isError).toBeFalsy();
     expect(await of.listFolders()).toMatchObject([
       { id: parent.id, children: [{ name: 'Child' }] },
+    ]);
+  });
+});
+
+describe('callers limited to folders', () => {
+  const clients: Client[] = [];
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((client) => client.close()));
+  });
+
+  function scoped(access: 'read' | 'read-write', folders: string[]) {
+    return { name: `agent-${access}`, access, folders } as const;
+  }
+  async function open(scope: AccessScope, omniFocus = fakeOmniFocus().of) {
+    const lines: string[] = [];
+    const client = await connect('full', omniFocus, scope, (line) => lines.push(line));
+    clients.push(client);
+    const text = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      return { isError: result.isError, text: (result.content as { text: string }[])[0].text };
+    };
+    return { client, lines, text };
+  }
+
+  it('lists exactly the tools that work inside folders, by access', async () => {
+    const writer = await open(scoped('read-write', ['folder']));
+    expect((await writer.client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(
+      [...SCOPED_READ_TOOLS, ...SCOPED_WRITE_TOOLS].sort()
+    );
+    const reader = await open(scoped('read', ['folder']));
+    expect((await reader.client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(
+      SCOPED_READ_TOOLS
+    );
+    const full = await open({ name: 'muse', access: 'full' });
+    expect((await full.client.listTools()).tools).toHaveLength(30);
+  });
+
+  it('searches tool text literally and never names a tool the caller lacks', async () => {
+    const { text } = await open(scoped('read', ['folder']));
+    for (const query of ['inbox', 'perspective', 'tag', 'create', '', '.*', 'inbox|perspective']) {
+      const found = JSON.parse((await text('search_tools', { query })).text).tools.map(
+        (tool: { name: string }) => tool.name
+      );
+      for (const name of found) expect(SCOPED_READ_TOOLS).toContain(name);
+    }
+    const names = async (query: string) =>
+      JSON.parse((await text('search_tools', { query })).text).tools.map(
+        (tool: { name: string }) => tool.name
+      );
+    expect(await names('inbox|perspective')).toEqual([]);
+    expect(await names('.*')).toEqual([]);
+    expect(await names('perspective')).toEqual([]);
+    expect(await names('TAG')).toEqual(['list_tags', 'get_tag', 'get_tag_stats']);
+    expect((await names('')).length).toBe(SCOPED_READ_TOOLS.length - 1);
+  });
+
+  it('answers a tool the caller lacks as the SDK answers an unknown tool', async () => {
+    const { text } = await open(scoped('read', ['folder']));
+    for (const name of [...FULL_ONLY_TOOLS, ...SCOPED_WRITE_TOOLS, 'no_such_tool']) {
+      expect(await text(name)).toEqual({
+        isError: true,
+        text: expect.stringContaining(`Tool ${name} not found`),
+      });
+    }
+  });
+
+  it('rejects arguments that try to name a scope or folders', async () => {
+    const { of, Folder, Project } = fakeOmniFocus();
+    const root = new Folder('Root');
+    new Project('Inside', root);
+    new Project('Outside', new Folder('Other'));
+    const { text } = await open(scoped('read', [root.id.primaryKey]), of);
+    for (const args of [
+      { scope: { whole: true } },
+      { folders: ['anything'] },
+      { includeDropped: true, scope: 'full' },
+    ]) {
+      const result = await text('list_projects', args);
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain('Unrecognized key');
+    }
+    expect(
+      JSON.parse((await text('list_projects')).text).map((p: { name: string }) => p.name)
+    ).toEqual(['Inside']);
+  });
+
+  it('logs every call under the scope name, and refuses what lies outside as not found', async () => {
+    const { of, Folder, Project, Task } = fakeOmniFocus();
+    const root = new Folder('Root');
+    new Task('Inside task', new Project('Inside', root));
+    const outside = new Task('Outside task', new Project('Outside'));
+    const { text, lines } = await open(scoped('read-write', [root.id.primaryKey]), of);
+    expect(
+      JSON.parse((await text('list_tasks')).text).map((t: { name: string }) => t.name)
+    ).toEqual(['Inside', 'Inside task']);
+    const refused = await text('get_task', { idOrName: outside.id.primaryKey });
+    expect(refused.isError).toBe(true);
+    expect(JSON.parse(refused.text).error).toMatchObject({
+      code: 'not_found',
+      detail: `Task not found: ${outside.id.primaryKey}`,
+      changes: 'none',
+    });
+    await text('search_tools', { query: 'task' });
+    expect(lines.map((line) => line.replace(/ ms=\d+$/, ''))).toEqual([
+      'bridge=first-answer',
+      'scope=agent-read-write tool=list_tasks ok',
+      'scope=agent-read-write tool=get_task error=not_found status=404 changes=none',
+      'scope=agent-read-write tool=search_tools ok',
     ]);
   });
 });

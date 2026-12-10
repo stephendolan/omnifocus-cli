@@ -40,13 +40,18 @@ function storedNote(note: string): string {
 export const DETACHED = Symbol('detached');
 
 /** A read of a property the fake does not model throws, so no test passes on `undefined`. */
-function strict<T extends object>(object: T): T {
+/** Wraps a database object so reading a property the fake lacks throws, and each write is counted. */
+function strict<T extends object>(object: T, written: () => void): T {
   return new Proxy(object, {
     get(target, key, receiver) {
       if (typeof key === 'string' && !(key in target) && key !== 'then' && key !== 'toJSON') {
         throw new Error(`The fake ${target.constructor.name} has no property "${key}"`);
       }
       return Reflect.get(target, key, receiver);
+    },
+    set(target, key, value, receiver) {
+      written();
+      return Reflect.set(target, key, value, receiver);
     },
   });
 }
@@ -86,6 +91,12 @@ function place<Item, Parent>(
 
 export function fakeDatabase() {
   let counter = 0;
+  // Every property set on a database object, and every deletion, so a test
+  // can tell a refusal before the first write from a write that was undone.
+  let writes = 0;
+  const written = () => {
+    writes++;
+  };
   const inboxTasks: FakeTask[] = [];
   const rootSections: Section[] = [];
   const rootTags: FakeTag[] = [];
@@ -111,7 +122,7 @@ export function fakeDatabase() {
       position?: FakeTag | Location | null
     ) {
       super();
-      const self = strict(this);
+      const self = strict(this, written);
       moveTags([self], position ?? at('ending', ROOT));
       return self;
     }
@@ -127,8 +138,16 @@ export function fakeDatabase() {
     get tasks() {
       return allTasks().filter((task) => task._tags.includes(this));
     }
+    // Live OmniFocus counts a task as remaining for a tag only when it is not
+    // completed, not dropped or inside something dropped, and not the root
+    // task of a single-action list; a real database matched this on every tag.
     get remainingTasks() {
-      return this.tasks.filter((task) => !task.completed);
+      return this.tasks.filter(
+        (task) =>
+          !task.completed &&
+          task.effectiveActive &&
+          !(task._project && task._project.containsSingletonActions)
+      );
     }
     get beginning() {
       return at('beginning', this);
@@ -181,7 +200,7 @@ export function fakeDatabase() {
       position?: FakeProject | FakeTask | Location | typeof DETACHED | null
     ) {
       super();
-      const self = strict(this);
+      const self = strict(this, written);
       if (position !== DETACHED) moveTasks([self], position ?? at('ending', ROOT));
       return self;
     }
@@ -283,7 +302,7 @@ export function fakeDatabase() {
 
     constructor(name: string, position?: FakeFolder | Location | null) {
       this.task = new FakeTask(name, DETACHED);
-      const self = strict(this);
+      const self = strict(this, written);
       this.task._project = self;
       moveSections([self], position ?? at('ending', ROOT));
       return self;
@@ -365,7 +384,7 @@ export function fakeDatabase() {
       position?: FakeFolder | Location | null
     ) {
       super();
-      const self = strict(this);
+      const self = strict(this, written);
       moveSections([self], position ?? at('ending', ROOT));
       return self;
     }
@@ -469,6 +488,7 @@ export function fakeDatabase() {
   }
 
   function deleteObject(object: FakeTask | FakeProject | FakeFolder | FakeTag) {
+    written();
     const remove = <T>(list: T[], item: T) => list.splice(list.indexOf(item), 1);
     if (object instanceof FakeTask) {
       remove(object._parent ? object._parent._children : inboxTasks, object);
@@ -577,6 +597,8 @@ export function fakeDatabase() {
 
   return {
     context,
+    /** How many writes the database has taken. */
+    writes: () => writes,
     Task: FakeTask,
     Project: FakeProject,
     Tag: FakeTag,

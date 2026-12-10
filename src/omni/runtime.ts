@@ -22,6 +22,7 @@ export type OmniErrorCode =
   | 'verification_failed'
   | 'partial_write'
   | 'expired'
+  | 'forbidden'
   | 'script_error';
 
 export interface OmniFailure {
@@ -106,8 +107,12 @@ export interface ReversibleWrite extends CheckedWrite {
   undone(): boolean;
 }
 
-/** Which part of the database a script may reach. */
-export type Scope = { whole: true };
+/**
+ * Which part of the database a script may reach: all of it, or the named
+ * folders and everything beneath them. `name` labels what a scope captures in
+ * the Inbox.
+ */
+export type Scope = { whole: true } | { name: string; folders: string[] };
 
 /**
  * The database as one operation sees it. universe.ts builds it from the
@@ -882,6 +887,8 @@ export function applyTaskChanges(u: Universe, task: Task, changes: TaskChanges):
     );
   }
   const parent = resolveTaskParent(u, changes);
+  // The Inbox is a destination as well, so only a universe that holds it can move a task there.
+  if (parent === null) u.inbox();
   for (let current = parent; current; current = current.parent) {
     if (sameObject(current, task)) {
       fail('invalid', 'Cannot move a task under itself or its descendant');
@@ -1048,6 +1055,8 @@ export function applyProjectChanges(u: Universe, project: Project, changes: Proj
       : changes.folder
         ? resolveFolder(u, changes.folder)
         : null;
+  // So is the library root, which only a universe that holds it can move a project to.
+  if (folder === null) u.library();
   const anchorReference = changes.before ?? changes.after;
   const anchor =
     anchorReference === undefined ? undefined : resolveProject(u, anchorReference, true);
@@ -1436,6 +1445,7 @@ export function createFolder(args: { name: string; parent?: string }, u: Univers
 
 export function deleteFolder(args: { idOrName: string }, u: Universe) {
   const folder = resolveFolder(u, args.idOrName);
+  if (u.isRoot(folder)) fail('forbidden', 'A folder that defines this scope cannot be deleted');
   if (folder.projects.length || folder.folders.length) {
     fail('invalid', 'Folder must be empty to delete');
   }
