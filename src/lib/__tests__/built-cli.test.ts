@@ -311,7 +311,11 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
         JSON.stringify({
           scopes: [
             { name: 'seeded', access: 'read-write', folders: ['id-1'] },
-            { name: 'muse', serviceToken: 'muse-client.access', access: 'full' },
+            {
+              name: 'muse',
+              serviceToken: '0f1e2d3c4b5a69788796a5b4c3d2e1f0.access',
+              access: 'full',
+            },
           ],
         }),
         { mode: 0o600 }
@@ -325,13 +329,19 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
         json: {
           scopes: [
             { name: 'seeded', access: 'read-write', folders: 1, principal: null },
-            { name: 'muse', access: 'full', folders: 0, principal: 'service-token:muse-cli' },
+            { name: 'muse', access: 'full', folders: 0, principal: 'service-token:0f1e2d3c' },
           ],
         },
       });
       const refusals: Array<[string[], string]> = [
-        [['--scopes', scopes], '--scopes requires the Cloudflare Access options, or --scope'],
-        [['--scope', 'seeded'], '--scope and --check-scopes require --scopes'],
+        [
+          ['--scopes', scopes],
+          '--scopes or OMNIFOCUS_MCP_SCOPES requires the Cloudflare Access options, or --scope',
+        ],
+        [
+          ['--scope', 'seeded'],
+          '--scope and --check-scopes require --scopes or OMNIFOCUS_MCP_SCOPES',
+        ],
         [
           ['--scopes', scopes, '--scope', 'other'],
           '--scope names no entry in the scope file: other',

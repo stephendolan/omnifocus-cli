@@ -366,11 +366,29 @@ describe('callers limited to folders', () => {
       changes: 'none',
     });
     await text('search_tools', { query: 'task' });
+    // Calls the SDK rejects before any handler runs are logged too; a name
+    // that is no tool's is the caller's own text and is not repeated.
+    expect((await text('list_inbox')).isError).toBe(true);
+    expect((await text('drop table\nscope=forged tool=x ok')).isError).toBe(true);
+    expect((await text('get_task', { idOrName: 42 })).isError).toBe(true);
+    expect((await text('search_tools', {})).isError).toBe(true);
     expect(lines.map((line) => line.replace(/ ms=\d+$/, ''))).toEqual([
       'bridge=first-answer',
       'scope=agent-read-write tool=list_tasks ok',
       'scope=agent-read-write tool=get_task error=not_found status=404 changes=none',
       'scope=agent-read-write tool=search_tools ok',
+      'scope=agent-read-write tool=list_inbox error=unknown_tool status=404 changes=none',
+      'scope=agent-read-write tool=unknown error=unknown_tool status=404 changes=none',
+      'scope=agent-read-write tool=get_task error=invalid_arguments status=400 changes=none',
+      'scope=agent-read-write tool=search_tools error=invalid_arguments status=400 changes=none',
     ]);
+  });
+
+  it('logs nothing new for a full caller whose call the SDK rejects', async () => {
+    const { of } = fakeOmniFocus();
+    const { text, lines } = await open({ name: 'muse', access: 'full' }, of);
+    expect((await text('no_such_tool')).isError).toBe(true);
+    expect((await text('get_task', { idOrName: 42 })).isError).toBe(true);
+    expect(lines).toEqual([]);
   });
 });

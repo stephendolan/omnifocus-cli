@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { Icon } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, type Icon } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import packageJson from '../../package.json' with { type: 'json' };
 import { errorResponse } from '../lib/errors.js';
@@ -48,6 +48,45 @@ function scopeInstructions(scope: FolderScope, writes: boolean): string {
   );
 }
 
+/**
+ * Logs each call the SDK answers without reaching a tool handler: a tool the
+ * caller does not have, or arguments the tool's schema rejects. It must be
+ * installed before the first tool registers, which is when the SDK sets its
+ * tools/call handler. The SDK hands each call's `extra` object to the tool
+ * handler, so a call whose `extra` never reached `handled` was rejected.
+ */
+function logRejectedCalls(
+  server: McpServer,
+  registered: ReadonlySet<string>,
+  handled: WeakSet<object>,
+  log: (message: string) => void
+) {
+  type Handler = (request: { params: { name: string } }, extra: object) => Promise<unknown>;
+  const lowLevel = server.server;
+  const install = lowLevel.setRequestHandler.bind(lowLevel) as (
+    schema: unknown,
+    handler: Handler
+  ) => void;
+  lowLevel.setRequestHandler = ((schema: unknown, handler: Handler) => {
+    if (schema !== CallToolRequestSchema) return install(schema, handler);
+    return install(schema, async (request, extra) => {
+      const started = Date.now();
+      const result = await handler(request, extra);
+      if ((result as { isError?: boolean } | undefined)?.isError && !handled.has(extra)) {
+        const name = request.params.name;
+        const known = registered.has(name);
+        // A name that is no tool's is the caller's own text, so it is not repeated.
+        const named = known || name === 'search_tools' || TOOLS.some((each) => each.name === name);
+        log(
+          `tool=${named ? name : 'unknown'} error=${known ? 'invalid_arguments' : 'unknown_tool'} ` +
+            `status=${known ? 400 : 404} changes=none ms=${Date.now() - started}`
+        );
+      }
+      return result;
+    });
+  }) as typeof lowLevel.setRequestHandler;
+}
+
 // Tools register here, not at module load, because `of mcp --http` builds a server per request.
 export function createMcpServer(options: McpServerOptions = {}): McpServer {
   const mode = options.mode ?? 'full';
@@ -66,11 +105,14 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   const available = TOOLS.filter((tool) => isAvailable(tool, mode, scope));
   // A folder-scoped caller's every call is logged under its scope's name, as the record of what it did.
   const scoped = folderScope ? `scope=${folderScope.name} ` : '';
+  // The calls that reached a tool handler, which logs them itself.
+  const handled = new WeakSet<object>();
 
   // Every failure reaches the client as the same typed JSON the CLI prints. The
   // log line carries the tool and the outcome, never arguments or detail, which
   // can hold the user's task text.
-  async function respond<T>(tool: string, operation: () => Promise<T>) {
+  async function respond<T>(tool: string, extra: object, operation: () => Promise<T>) {
+    handled.add(extra);
     const started = Date.now();
     try {
       const response = jsonResponse(await execute(operation));
@@ -104,11 +146,16 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       : undefined
   );
 
+  if (folderScope) {
+    const registered = new Set([...available.map((tool) => tool.name), 'search_tools']);
+    logRejectedCalls(server, registered, handled, (line) => log(`${scoped}${line}`));
+  }
+
   for (const tool of available) {
     server.registerTool(
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },
-      async (args) => respond(tool.name, () => tool.run(of, args))
+      async (args, extra) => respond(tool.name, extra, () => tool.run(of, args))
     );
   }
 
@@ -127,7 +174,8 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             .describe('Text to find in tool names and descriptions (case-insensitive)'),
         }),
       },
-      async ({ query }) => {
+      async ({ query }, extra) => {
+        handled.add(extra);
         const started = Date.now();
         const text = query.toLowerCase();
         const matches = available

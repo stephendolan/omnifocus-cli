@@ -87,7 +87,7 @@ export function createMcpCommand(): Command {
             (options.scope !== undefined || options.checkScopes) &&
             options.scopes === undefined
           ) {
-            throw new Error('--scope and --check-scopes require --scopes');
+            throw new Error('--scope and --check-scopes require --scopes or OMNIFOCUS_MCP_SCOPES');
           }
           const table: ScopeTable | undefined =
             options.scopes === undefined ? undefined : loadScopeTable(options.scopes);
@@ -105,7 +105,9 @@ export function createMcpCommand(): Command {
               throw new Error(`--scope names no entry in the scope file: ${options.scope}`);
           } else if (table && !accessRequested) {
             // Without Access there is no principal to look up, and so no scope to give.
-            throw new Error('--scopes requires the Cloudflare Access options, or --scope');
+            throw new Error(
+              '--scopes or OMNIFOCUS_MCP_SCOPES requires the Cloudflare Access options, or --scope'
+            );
           }
           if (options.http === undefined) {
             await runMcpServer({ mode: options.mode, scope, log });

@@ -12,9 +12,10 @@ import {
   type ScopeTable,
 } from '../scopes.js';
 
-const TOKEN = 'a1b2c3d4e5f6.access';
-const OTHER_TOKEN = 'ffeeddccbbaa.access';
+const TOKEN = 'a1b2c3d4e5f60718293a4b5c6d7e8f90.access';
+const OTHER_TOKEN = 'ffeeddccbbaa99887766554433221100.access';
 const EMAIL = 'Person@Example.com';
+const UNLISTED = 'b0b0b0b0c1c1c1c1d2d2d2d2e3e3e3e3.access';
 
 const table = (scopes: unknown[]) => JSON.stringify({ scopes });
 const entries = {
@@ -77,7 +78,21 @@ describe('scope file', () => {
       JSON.stringify({ scopes: [], note: secret }),
       'must be an object with a "scopes" array',
     ],
-    ['an unknown entry key', table([{ ...entries.muse, secret }]), 'scopes[0] (muse): '],
+    [
+      'an unknown entry key',
+      table([{ ...entries.muse, secret }]),
+      'scopes[0] (muse): has a key other than name, serviceToken, email, access, and folders',
+    ],
+    [
+      'an identifier pasted as a key',
+      table([{ ...entries.muse, [secret]: true, [TOKEN]: 'x' }]),
+      'scopes[0] (muse): has a key other than name, serviceToken, email, access, and folders',
+    ],
+    [
+      'an identifier pasted as a top-level key',
+      JSON.stringify({ scopes: [], [secret]: 1 }),
+      'must be an object with a "scopes" array: has a key other than scopes',
+    ],
     [
       'a name outside lowercase letters, digits, and hyphens',
       table([{ ...entries.muse, name: 'Muse Token' }]),
@@ -215,6 +230,12 @@ describe('principals', () => {
     expect(principalLabel({ kind: 'service-token', clientId: TOKEN })).toBe(
       'service-token:a1b2c3d4'
     );
+    // Eight characters of a short common_name could be all of it.
+    for (const clientId of ['cert-cn', 'a.access', 'A1B2C3D4E5F60718293A4B5C6D7E8F90.access']) {
+      const label = principalLabel({ kind: 'service-token', clientId });
+      expect(label).toMatch(/^service-token:#[0-9a-f]{8}$/);
+      expect(label).not.toContain(clientId.slice(0, 4));
+    }
     const user = principalLabel({ kind: 'user', email: 'person@example.com' });
     expect(user).toMatch(/^user:[0-9a-f]{8}$/);
     expect(user).not.toContain('person');
@@ -259,24 +280,24 @@ describe('authorizer', () => {
     ]);
   });
 
-  it('refuses a caller the table does not name, and logs every refusal', () => {
+  it('refuses a caller the table does not name, and logs each refusal once', () => {
     const { lines, authorize } = authorizer(scopes);
-    const unlisted = { common_name: 'unlisted-client.access', sub: '' };
+    const unlisted = { common_name: UNLISTED, sub: '' };
+    expect(authorize(unlisted)).toEqual({ allowed: false });
     expect(authorize(unlisted)).toEqual({ allowed: false });
     expect(authorize(unlisted)).toEqual({ allowed: false });
     expect(authorize({ common_name: TOKEN, email: EMAIL })).toEqual({ allowed: false });
     expect(authorize({ sub: 'someone' })).toEqual({ allowed: false });
+    // A first refusal is recorded by the first-request line alone.
     expect(lines).toEqual([
-      'access principal=service-token:unlisted scope=none access=denied claims=common_name,sub',
-      'access=denied principal=service-token:unlisted',
-      'access=denied principal=service-token:unlisted',
+      'access principal=service-token:b0b0b0b0 scope=none access=denied claims=common_name,sub',
+      'access=denied principal=service-token:b0b0b0b0',
+      'access=denied principal=service-token:b0b0b0b0',
       'access principal=unidentified scope=none access=denied claims=common_name,email',
-      'access=denied principal=unidentified',
       'access principal=unidentified scope=none access=denied claims=sub',
-      'access=denied principal=unidentified',
     ]);
     for (const line of lines) {
-      for (const identifier of [TOKEN, EMAIL, 'unlisted-client.access', 'someone']) {
+      for (const identifier of [TOKEN, EMAIL, UNLISTED, 'someone']) {
         expect(line).not.toContain(identifier);
       }
     }

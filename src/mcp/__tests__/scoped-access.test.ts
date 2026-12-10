@@ -156,8 +156,10 @@ describe('scoped access through Cloudflare Access', () => {
   it('refuses an unlisted caller, and one with both identities or neither, before reading MCP', async () => {
     const port = await listen();
     lines.length = 0;
+    const unlisted = { common_name: 'c0ffee00c0ffee00c0ffee00c0ffee00.access' };
     for (const claims of [
-      { common_name: 'unlisted-client.access' },
+      unlisted,
+      unlisted,
       { common_name: WRITER, email: PERSON },
       { sub: 'someone' },
     ]) {
@@ -170,12 +172,10 @@ describe('scoped access through Cloudflare Access', () => {
       });
     }
     expect(lines).toEqual([
-      'access principal=service-token:unlisted scope=none access=denied claims=aud,common_name,exp,iss,sub',
-      'access=denied principal=service-token:unlisted',
+      'access principal=service-token:c0ffee00 scope=none access=denied claims=aud,common_name,exp,iss,sub',
+      'access=denied principal=service-token:c0ffee00',
       'access principal=unidentified scope=none access=denied claims=aud,common_name,email,exp,iss,sub',
-      'access=denied principal=unidentified',
       'access principal=unidentified scope=none access=denied claims=aud,exp,iss,sub',
-      'access=denied principal=unidentified',
     ]);
   });
 

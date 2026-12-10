@@ -25,15 +25,25 @@ export function principalOf(claims: JWTPayload): Principal | null {
   return null;
 }
 
+// The form of a Client ID Cloudflare issues, of which eight characters are a small part.
+const CLIENT_ID = /^[0-9a-f]{32}\.access$/;
+
+const digest = (identifier: string) =>
+  createHash('sha256').update(identifier).digest('hex').slice(0, 8);
+
 /**
  * How the log and `--check-scopes` name a principal without holding a full
  * identifier: a service token by the first eight characters of its Client ID,
  * and a person by the first eight hex digits of the SHA-256 of their email.
+ * A `common_name` in any other form, such as a short certificate name, is
+ * labeled by its digest after `#`, since its first characters could be all of it.
  */
 export function principalLabel(principal: Principal | null): string {
   if (!principal) return 'unidentified';
-  if (principal.kind === 'service-token') return `service-token:${principal.clientId.slice(0, 8)}`;
-  return `user:${createHash('sha256').update(principal.email).digest('hex').slice(0, 8)}`;
+  if (principal.kind === 'user') return `user:${digest(principal.email)}`;
+  return CLIENT_ID.test(principal.clientId)
+    ? `service-token:${principal.clientId.slice(0, 8)}`
+    : `service-token:#${digest(principal.clientId)}`;
 }
 
 const entrySchema = z.strictObject({
@@ -86,7 +96,9 @@ export function parseScopeTable(text: string): ScopeTable {
   }
   const file = fileSchema.safeParse(data);
   if (!file.success) {
-    throw new ScopeFileError(`must be an object with a "scopes" array: ${describe(file.error)}`);
+    throw new ScopeFileError(
+      `must be an object with a "scopes" array: ${describe(file.error, 'scopes')}`
+    );
   }
 
   const entries: ScopeEntry[] = [];
@@ -94,7 +106,11 @@ export function parseScopeTable(text: string): ScopeTable {
     const name = (raw as { name?: unknown } | null)?.name;
     const label = `scopes[${index}]${typeof name === 'string' && /^[a-z0-9-]+$/.test(name) ? ` (${name})` : ''}`;
     const parsed = entrySchema.safeParse(raw);
-    if (!parsed.success) throw new ScopeFileError(`${label}: ${describe(parsed.error)}`);
+    if (!parsed.success) {
+      throw new ScopeFileError(
+        `${label}: ${describe(parsed.error, 'name, serviceToken, email, access, and folders')}`
+      );
+    }
     const entry = parsed.data;
     if (entry.serviceToken !== undefined && entry.email !== undefined) {
       throw new ScopeFileError(
@@ -137,11 +153,14 @@ export function parseScopeTable(text: string): ScopeTable {
   };
 }
 
-function describe(error: z.ZodError): string {
+function describe(error: z.ZodError, keys: string): string {
   return error.issues
-    .map((issue) =>
-      issue.path.length ? `${issue.path.join('.')} ${issue.message}` : issue.message
-    )
+    .map((issue) => {
+      // An unknown key is not repeated: an identifier or a secret pasted as a key would be.
+      const message =
+        issue.code === 'unrecognized_keys' ? `has a key other than ${keys}` : issue.message;
+      return issue.path.length ? `${issue.path.join('.')} ${message}` : message;
+    })
     .join('; ');
 }
 
@@ -181,7 +200,7 @@ export type Authorization = { allowed: true; scope?: AccessScope } | { allowed: 
  *
  * The first request from each principal is logged with the names of the
  * claims its assertion carried, never their values, and every refusal is
- * logged.
+ * logged once: a first refusal by that line, a later one by its own.
  */
 export function createAuthorizer(
   table: ScopeTable | undefined,
@@ -197,14 +216,15 @@ export function createAuthorizer(
     const key = principal
       ? `${principal.kind}:${principal.kind === 'user' ? principal.email : principal.clientId}`
       : `unidentified:${claimNames}`;
-    if (!seen.has(key)) {
+    const first = !seen.has(key);
+    if (first) {
       seen.add(key);
       const scopeName = table ? (scope?.name ?? 'none') : 'off';
       const access = allowed ? (scope?.access ?? 'full') : 'denied';
       log(`access principal=${label} scope=${scopeName} access=${access} claims=${claimNames}`);
     }
     if (!allowed) {
-      log(`access=denied principal=${label}`);
+      if (!first) log(`access=denied principal=${label}`);
       return { allowed: false };
     }
     return { allowed: true, scope };
