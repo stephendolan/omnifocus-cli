@@ -214,7 +214,10 @@ listener's authorization table.
   A principal is labeled by the first eight characters of a Client ID
   (`service-token:…`) or the first eight hex digits of the SHA-256 of a
   lowercased email (`user:…`), so a label can be matched to log lines without
-  the log holding the identifier.
+  the log holding the identifier. A `common_name` that is not in the form of a
+  Cloudflare Client ID, 32 hex digits and `.access`, is labeled
+  `service-token:#` and the first eight hex digits of its SHA-256, since its
+  first eight characters could be all of it.
 
 ### What the listener logs
 
@@ -225,9 +228,13 @@ listener's authorization table.
   The line lists the names of the claims in the assertion, never their values.
   `principal=unidentified` means an assertion with both identity claims or
   neither; its `claims=` list shows which.
-- Every refusal: `access=denied principal=<label>`.
+- Every later refusal of the same principal: `access=denied principal=<label>`.
+  The first is recorded by its first-request line, with `access=denied`.
 - Every call from a caller limited to folders, successful or not, prefixed with
   `scope=<name>`, for example `scope=research-agent tool=list_tasks ok ms=212`.
+  A call the server rejects before any tool runs is logged as
+  `error=unknown_tool` or `error=invalid_arguments`. The tool's name is logged
+  only when some tool has it; any other name is logged as `tool=unknown`.
 
 ### Turning scopes on, granting, and revoking
 
@@ -251,10 +258,12 @@ live on the listener before Access admits the token.
 To revoke one, remove its entry first, run `--check-scopes`, restart, and
 confirm the count fell and that a call with the token answers 403 and logs
 `access=denied`. Then delete the token in Cloudflare and remove it from the
-policy. The origin's entry is the revocation that counts: unless Cloudflare's
-strict service token authentication is on, a service-token client also receives
-a `CF_Authorization` cookie, and its assertion stays valid at the origin until
-it expires, even after the token is deleted.
+policy, and confirm Cloudflare refuses the token before the origin sees it. The
+probe's `refused` command makes each check with one request (below). The
+origin's entry is the revocation that counts: unless Cloudflare's strict service
+token authentication is on, a service-token client also receives a
+`CF_Authorization` cookie, and its assertion stays valid at the origin until it
+expires, even after the token is deleted.
 
 ### Probing a scope
 
@@ -262,10 +271,12 @@ it expires, even after the token is deleted.
 through a full-access listener, under the prefix `zz-scope-<random>`, with
 objects inside one scope folder and look-alikes outside it, and records each ID
 in a file as it is created. A run sends every tool references to the objects
-outside and compares each answer with the answer for a reference to nothing. It
-also confirms that refused writes changed nothing, and that changes made
-outside the scope leave every scoped read byte for byte the same. Run it from a
-checkout with Bun:
+outside and compares each answer with the answer for a reference to nothing,
+and searches every answer for the random strings only objects outside carry. It
+snapshots the database through full access around each phase: refused writes
+and the sweep may change nothing, and the scope's own writes nothing outside
+it. It also confirms that changes made outside the scope leave every scoped
+read byte for byte the same. Run it from a checkout with Bun:
 
 ```sh
 bun src/probe/cli.ts fixture-create --full http://127.0.0.1:3939/mcp --record <record.json>
@@ -278,12 +289,27 @@ bun src/probe/cli.ts fixture-destroy --full http://127.0.0.1:3939/mcp --record <
 
 The probe talks only to listeners, never to OmniFocus directly. Run a read scope
 before a read-write one, since a read-write run moves fixture objects. Against
-the public endpoint, pass `--sweep reduced` and a credential file for each
-token with `--rw-credentials` and `--read-credentials`. A credential file is a
-dotenv file holding `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, mode
-600, and the probe never prints its values. A run stops at the first timeout or
+the public endpoint, pass `--sweep reduced`, a credential file for each token
+with `--rw-credentials` and `--read-credentials`, and the public listener's own
+address with `--origin`. A credential file is a dotenv file holding
+`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, mode 600, and the probe
+never prints its values. A caller with a credential file also sends identity
+headers of its own, which must change nothing, and the origin must answer 401
+to a missing or forged assertion. A run stops at the first timeout or
 unresponsive answer; `fixture-destroy` then removes everything the record
 lists, leaves first, and confirms each ID resolves to nothing.
+
+```sh
+bun src/probe/cli.ts run --full http://127.0.0.1:3939/mcp --record <record.json> \
+  --sweep reduced --origin http://127.0.0.1:3940/mcp \
+  --read https://omnifocus.example.com/mcp --read-credentials <probe-read.env>
+bun src/probe/cli.ts refused --endpoint https://omnifocus.example.com/mcp \
+  --credentials <probe-read.env> --by origin
+```
+
+`refused` exits 0 only when the layer named by `--by` refused the token: the
+origin, with its 403, after the token's entry is removed, or Cloudflare, after
+the token is deleted.
 
 To probe on real OmniFocus before the public listener changes, run a temporary
 listener on port 3941 pinned with `--scope` to an entry with no caller, whose

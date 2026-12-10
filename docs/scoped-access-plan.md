@@ -1225,8 +1225,17 @@ closed or that the tools allow:
 - **`create_task` with `before` or `after`** is a schema error: `taskCreate` is
   strict and has neither, so the probe asserts the error and that nothing was
   created.
-- **A tool the caller lacks** is answered by the MCP SDK's "Tool … not found"
-  and logged by nothing, since the server's handler never runs.
+- **A call the MCP SDK rejects**, for a tool the caller lacks or arguments its
+  schema refuses, never reaches a tool handler. For a folder scope the server
+  wraps the SDK's `tools/call` handler and logs such a call as
+  `error=unknown_tool` or `error=invalid_arguments`, naming the tool only when
+  some tool has that name.
+- **A first refusal is one log line**, the first-request line with
+  `access=denied`; later refusals of the same principal log their own.
+- **A `common_name` that is not a Cloudflare Client ID** (32 hex digits and
+  `.access`) is labeled by a digest, `service-token:#` and eight hex digits,
+  because its first eight characters could be all of it. A scope file error
+  never repeats an unknown key, which could be an identifier pasted as one.
 - **Every listener's startup line names its scoping**, `scopes off` included,
   the fallback too.
 - **O4 cannot rename the decoy folder**, because no tool renames a folder. It
@@ -1238,3 +1247,32 @@ closed or that the tools allow:
   Its cost grows with the whole database, not with any reference a caller
   sends, so it reveals the database's size, which is not a fact about any
   object outside the scope; it is far below the jitter of an Apple event.
+- **O3 brackets each phase with its own snapshots**: the refused writes and the
+  sweep, which may change nothing at all, and the scoped writes, which may
+  change nothing outside the scope. For the writes the snapshot leaves out the
+  tags and the scope's root inside the outer folder, both of which the writes
+  change legitimately. On a mismatch the run reports the phase and does not
+  repeat the writes to find the call: repeating them would change a real
+  database again. Captures are deleted as soon as they are checked, so the
+  Inbox holds them for seconds.
+- **O4 reads `list_tags`** and keeps only the fixture's tags, since anyone using
+  the database can change the others during a run.
+- **The transport cases** run for a caller given a credential file: identity
+  headers of its own must leave its tools and folders unchanged, and the
+  listener's own address, given with `--origin`, must answer 401 to a missing
+  or forged assertion. The check after a token's entry is removed, and again
+  after the token is deleted, is the probe's `refused` command, one request
+  each.
+- **What shows through from above the scope's roots.** A dropped folder above a
+  root makes everything inside effectively dropped, as OmniFocus computes it:
+  `effectivelyActive`, `remainingProjectCount`, the default filters of
+  `list_tasks`, `list_projects`, and `list_folders`, and the order of the
+  candidates for an ambiguous folder name all reflect it. This is the one bit section 4 accepts.
+  Hiding it would mean recomputing OmniFocus's statuses inside the scope, which
+  would show an agent dropped work as active. Place scope roots where no
+  folder above them is dropped.
+- **The scope a script carries has no access level.** A read scope is enforced
+  twice in Node: its tools are not registered, and `OmniFocus.write()` refuses
+  a client bound to it. Nothing inside OmniFocus repeats the check, so a write
+  operation routed through `read()` by mistake, with a tool marked read-only,
+  would write.

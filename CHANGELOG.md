@@ -6,7 +6,7 @@
 - A caller limited to folders sees only those folders, the folders and projects beneath them, and those projects' tasks; anything else fails as `not_found`, exactly as a missing object does. It cannot read the Inbox, use perspectives, or create, change, or delete tags, and a task it creates without a destination goes to the Inbox marked with its scope.
 - New error code `forbidden` (403, `changes: none`) for a request a scope does not allow on an object the caller can see.
 - `--check-scopes` validates a scope file without contacting OmniFocus, and `--scope <name>` serves every request under one entry.
-- The listener's startup line names its scoping, and a listener with Access logs each principal's first request and every refusal.
+- The listener's startup line names its scoping. A listener with Access logs each principal's first request and every refusal, and every call from a caller limited to folders, including calls refused before any tool runs.
 
 ## 2.16.0
 
