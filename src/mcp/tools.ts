@@ -50,14 +50,15 @@ export const TOOLS: ToolDefinition[] = [
   }),
   tool({
     name: 'get_task',
-    description: 'Get a specific task by ID or unique name',
+    description:
+      'Get a task by ID or unique name, including its parent, direct child IDs, and Complete with last action setting',
     readOnly: true,
     inputSchema: reference('Task ID or unique name'),
     run: (of, { idOrName }) => of.getTask(idOrName),
   }),
   tool({
     name: 'create_task',
-    description: 'Create a new task',
+    description: 'Create a task in the Inbox, in a project, or under an existing parent task',
     readOnly: false,
     inputSchema: taskCreate,
     run: (of, options) => of.createTask(options),
@@ -65,7 +66,7 @@ export const TOOLS: ToolDefinition[] = [
   tool({
     name: 'update_task',
     description:
-      'Update task fields, project placement, or order before/after an exact sibling task ID',
+      'Update task fields, move to the Inbox, a project, or a parent task, or reorder before/after an exact sibling task ID',
     readOnly: false,
     inputSchema: taskUpdate.safeExtend({ idOrName: z.string() }),
     run: (of, { idOrName, ...options }) => of.updateTask(idOrName, options),
@@ -114,7 +115,8 @@ export const TOOLS: ToolDefinition[] = [
   }),
   tool({
     name: 'get_project',
-    description: 'Get a specific project by ID or unique name',
+    description:
+      'Get a project by ID or unique name, including its Complete with last action setting',
     readOnly: true,
     inputSchema: reference('Project ID or unique name'),
     run: (of, { idOrName }) => of.getProject(idOrName),

@@ -77,6 +77,51 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
     expect((await cli('tag', 'stats')).json).toMatchObject({ totalTags: 1, tagsWithTasks: 1 });
   });
 
+  it('passes the parent option through task create and update', async () => {
+    const parent = (await cli('task', 'view', 'Seeded inbox task')).json.id;
+    for (const args of [
+      ['create', 'Child'],
+      ['update', 'Seeded task'],
+    ]) {
+      const result = await cli('task', ...args, '--parent', parent);
+      expect(result.exitCode).toBe(0);
+      expect(result.json).toMatchObject({ parentTaskId: parent, projectId: null });
+    }
+    for (const flags of [
+      ['--parent', ''],
+      ['--parent', parent, '--project', ''],
+    ]) {
+      const result = await cli('task', 'create', 'Bad child', ...flags);
+      expect(result.exitCode).toBe(1);
+      expect(result.json.error).toMatchObject({ statusCode: 400, changes: 'none' });
+    }
+  });
+
+  for (const [kind, existing] of [
+    ['task', 'Seeded task'],
+    ['project', 'Seeded project'],
+  ]) {
+    it(`sets Complete with last action through ${kind} create and update`, async () => {
+      const flag = '--complete-with-last-action';
+      expect(await cli(kind, 'create', 'Scratch', flag, 'true')).toMatchObject({
+        exitCode: 0,
+        json: { completedByChildren: true },
+      });
+      expect(await cli(kind, 'update', existing, flag, 'true')).toMatchObject({
+        exitCode: 0,
+        json: { completedByChildren: true },
+      });
+      expect(await cli(kind, 'update', existing, flag, 'false')).toMatchObject({
+        exitCode: 0,
+        json: { completedByChildren: false },
+      });
+      expect(await cli(kind, 'update', existing, flag, 'yes')).toMatchObject({
+        exitCode: 1,
+        json: { error: { statusCode: 400, changes: 'none' } },
+      });
+    });
+  }
+
   it('creates, updates, moves, and deletes through the verified write path', async () => {
     const created = await cli(
       'task',

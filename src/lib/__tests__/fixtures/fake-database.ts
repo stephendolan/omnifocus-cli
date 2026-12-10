@@ -163,6 +163,7 @@ export function fakeDatabase() {
     dueDate: Date | null = null;
     plannedDate: Date | null = null;
     completed = false;
+    completedByChildren = false;
     completionDate: Date | null = null;
     dropDate: Date | null = null;
     repetitionRule: object | null = null;
@@ -324,6 +325,12 @@ export function fakeDatabase() {
     }
     get completed() {
       return this.status === FakeProject.Status.Done;
+    }
+    get completedByChildren() {
+      return this.task.completedByChildren;
+    }
+    set completedByChildren(value: boolean) {
+      this.task.completedByChildren = value;
     }
     isRemaining(): boolean {
       const finished =
