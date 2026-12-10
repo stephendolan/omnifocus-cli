@@ -108,12 +108,215 @@ after its caller was told it timed out. A script OmniFocus had already started
 runs to completion.
 
 Listeners log to stderr with a UTC timestamp: one startup line naming the CLI
-version, endpoint, and mode; `bridge=first-answer` once, when OmniFocus answers
-the first call after startup; one line per failed tool call (`tool`, `error`,
-`status`, `changes`, `ms`); and `bridge=unresponsive` / `bridge=responding` when
-the gate holds and reopens. Lines never include arguments or error detail.
-Successful calls are otherwise not logged. The startup and first-answer lines
-confirm a restart on a listener that the operator cannot authenticate to.
+version, endpoint, mode, and scoping (`scopes off`, `scopes <n>`, or
+`scope <name>`); `bridge=first-answer` once, when OmniFocus answers the first
+call after startup; one line per failed tool call (`tool`, `error`, `status`,
+`changes`, `ms`); and `bridge=unresponsive` / `bridge=responding` when the gate
+holds and reopens. A listener with Access also logs each principal's first
+request and every refusal, and a caller limited to folders has every call
+logged; see [Scoped access](#scoped-access). Lines never include arguments or
+error detail. Successful calls from a caller with the whole database are not
+logged. The startup and first-answer lines confirm a restart on a listener that
+the operator cannot authenticate to.
+
+## Scoped access
+
+A listener started with `--scopes <file>` gives each caller that Cloudflare
+Access admits the scope its entry in that file names, and refuses a caller the
+file does not name with 403 before reading any MCP message. A scope is the whole
+database, or a set of folders the caller may read, or read and change.
+
+**Give a scoped agent only the public URL.** The scope comes from the identity
+in the Access assertion, so only a listener that verifies Access can apply one.
+The Tailscale fallback and any other listener without Access cannot be scoped:
+whoever reaches one has its mode over the whole database. Never give a scoped
+agent the fallback's address, a tailnet, or a localhost listener.
+
+### What a folder scope reaches
+
+The scope's folders, every folder and project beneath them at any depth, and
+those projects' tasks. Nothing else exists for the caller: an object outside
+the scope fails exactly as a missing one does, with the same `not_found` and
+the same message, and a name that objects inside and outside share resolves to
+the one inside. The scope's own folders are reported at the top level, with
+`parent: null`.
+
+- **Tags** are shared by name. A scoped caller can read tags and assign them,
+  but not create, change, or delete them. A tag's counts include only the
+  scope's tasks, and its `modified` date is `null`.
+- **The Inbox** cannot be read. A task created without a project or parent is
+  captured at the end of the Inbox, and its note ends with the line
+  `Captured through scope <name>.`; the caller cannot read it back.
+- **Refusals.** A request the scope does not allow on an object the caller can
+  see fails with `forbidden` (403, `changes: none`) before anything is written:
+  moving a task to the Inbox, creating or moving a project to the library root,
+  creating a folder at the library root, and deleting one of the scope's own
+  folders.
+- **Tools.** A read-write scope gets 21 tools and a read scope 13. Neither gets
+  `list_inbox`, `get_inbox_count`, the four perspective tools, `create_tag`,
+  `update_tag`, or `delete_tag`, and a read scope gets none of the eight that
+  write. A read-only listener limits every scope to reads. A scoped caller's
+  `search_tools` matches literal text, not a regular expression, and
+  `initialize` returns instructions that describe the scope.
+- **What shows through.** `effectivelyActive` on a task or folder inside the
+  scope is false when a folder above the scope's folders is dropped.
+
+### The scope file
+
+```json
+{
+  "scopes": [
+    { "name": "primary-agent", "serviceToken": "<client-id>.access", "access": "full" },
+    {
+      "name": "research-agent",
+      "serviceToken": "<client-id>.access",
+      "access": "read-write",
+      "folders": ["<folder-id>"]
+    },
+    { "name": "reader", "email": "person@example.com", "access": "read", "folders": ["<folder-id>"] }
+  ]
+}
+```
+
+- `name` is lowercase letters, digits, and hyphens, and unique. It appears in
+  the log and in the Inbox mark.
+- An entry names one caller: a service token by its Client ID (never its
+  secret), or a person by the email Access signs them in with, in any case. An
+  entry with neither serves only a listener pinned to it with `--scope`.
+- `access` is `full`, `read`, or `read-write`. `folders` lists folder IDs, is
+  required for `read` and `read-write`, and is not allowed for `full`.
+- A caller may appear once. Unknown keys are rejected. An error names the entry
+  by its position and name and never repeats an identifier.
+
+Keep the file outside the repository, beside the listener's installation,
+mode 600, for example
+`~/Library/Application Support/omnifocus-mcp-public/scopes.json`. It is the
+listener's authorization table.
+
+### Options
+
+- `--scopes <file>`, or `OMNIFOCUS_MCP_SCOPES`, turns scopes on. It requires the
+  Access options, or `--scope`. A file that is missing or invalid stops the
+  listener at startup rather than letting it serve anyone.
+- `--scope <name>` serves every request under one entry. It cannot be combined
+  with the Access options; use it for an acceptance listener on localhost.
+- `--check-scopes` validates the file, prints a summary, and exits without
+  contacting OmniFocus. Run it before every restart:
+
+  ```sh
+  <node> <package-directory>/dist/cli.js mcp --scopes <file> --check-scopes
+  ```
+
+  ```json
+  { "scopes": [{ "name": "primary-agent", "access": "full", "folders": 0, "principal": "service-token:0f1e2d3c" }] }
+  ```
+
+  A principal is labeled by the first eight characters of a Client ID
+  (`service-token:…`) or the first eight hex digits of the SHA-256 of a
+  lowercased email (`user:…`), so a label can be matched to log lines without
+  the log holding the identifier. A `common_name` that is not in the form of a
+  Cloudflare Client ID, 32 hex digits and `.access`, is labeled
+  `service-token:#` and the first eight hex digits of its SHA-256, since its
+  first eight characters could be all of it.
+
+### What the listener logs
+
+- The startup line ends `(mode full, scopes <n>)` with a table and
+  `(mode full, scopes off)` without one.
+- The first request from each principal since startup:
+  `access principal=<label> scope=<name|none|off> access=<full|read|read-write|denied> claims=<claim names>`.
+  The line lists the names of the claims in the assertion, never their values.
+  `principal=unidentified` means an assertion with both identity claims or
+  neither; its `claims=` list shows which.
+- Every later refusal of the same principal: `access=denied principal=<label>`.
+  The first is recorded by its first-request line, with `access=denied`.
+- Every call from a caller limited to folders, successful or not, prefixed with
+  `scope=<name>`, for example `scope=research-agent tool=list_tasks ok ms=212`.
+  A call the server rejects before any tool runs is logged as
+  `error=unknown_tool` or `error=invalid_arguments`. The tool's name is logged
+  only when some tool has it; any other name is logged as `tool=unknown`.
+
+### Turning scopes on, granting, and revoking
+
+Upgrade the public listener without `--scopes` first and leave it at least a
+day. Its log then holds a first-request line for every principal that uses the
+endpoint, people included. Cloudflare's Access authentication logs show who
+each person is. Write the file with each of them, the primary agent's service
+token as `full`, run `--check-scopes`, and confirm every label the log showed
+appears in its output. Then back up the plist, add `--scopes <file>`, check it
+with `plutil -lint`, and `launchctl bootout` and `bootstrap` the agent, because
+the plist changed. Confirm the startup line says `scopes <n>`, and that the
+primary agent's next call logs its scope and no `access=denied` line appears.
+If a denial appears, restore the plist and reload before anything else.
+
+To grant a scope, create a service token in Cloudflare with a short lifetime,
+add its entry with the Client ID, run `--check-scopes`, restart with
+`launchctl kickstart -k`, and confirm `scopes <n>` rose. Add the token to the
+Access application's Service Auth policy only after that. The table must be
+live on the listener before Access admits the token.
+
+To revoke one, remove its entry first, run `--check-scopes`, restart, and
+confirm the count fell and that a call with the token answers 403 and logs
+`access=denied`. Then delete the token in Cloudflare and remove it from the
+policy, and confirm Cloudflare refuses the token before the origin sees it. The
+probe's `refused` command makes each check with one request (below). The
+origin's entry is the revocation that counts: unless Cloudflare's strict service
+token authentication is on, a service-token client also receives a
+`CF_Authorization` cookie, and its assertion stays valid at the origin until it
+expires, even after the token is deleted.
+
+### Probing a scope
+
+`src/probe/` checks a scope end to end over HTTP. It builds a scratch fixture
+through a full-access listener, under the prefix `zz-scope-<random>`, with
+objects inside one scope folder and look-alikes outside it, and records each ID
+in a file as it is created. A run sends every tool references to the objects
+outside and compares each answer with the answer for a reference to nothing,
+and searches every answer for the random strings only objects outside carry. It
+snapshots the database through full access around each phase: refused writes
+and the sweep may change nothing, and the scope's own writes nothing outside
+it. It also confirms that changes made outside the scope leave every scoped
+read byte for byte the same. Run it from a checkout with Bun:
+
+```sh
+bun src/probe/cli.ts fixture-create --full http://127.0.0.1:3939/mcp --record <record.json>
+bun src/probe/cli.ts run --full http://127.0.0.1:3939/mcp --record <record.json> \
+  --read http://127.0.0.1:3941/mcp --read-scope probe-read
+bun src/probe/cli.ts run --full http://127.0.0.1:3939/mcp --record <record.json> \
+  --rw http://127.0.0.1:3941/mcp --rw-scope probe-rw
+bun src/probe/cli.ts fixture-destroy --full http://127.0.0.1:3939/mcp --record <record.json>
+```
+
+The probe talks only to listeners, never to OmniFocus directly. Run a read scope
+before a read-write one, since a read-write run moves fixture objects. Against
+the public endpoint, pass `--sweep reduced`, a credential file for each token
+with `--rw-credentials` and `--read-credentials`, and the public listener's own
+address with `--origin`. A credential file is a dotenv file holding
+`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, mode 600, and the probe
+never prints its values. A caller with a credential file also sends identity
+headers of its own, which must change nothing, and the origin must answer 401
+to a missing or forged assertion. A run stops at the first timeout or
+unresponsive answer; `fixture-destroy` then removes everything the record
+lists, leaves first, and confirms each ID resolves to nothing.
+
+```sh
+bun src/probe/cli.ts run --full http://127.0.0.1:3939/mcp --record <record.json> \
+  --sweep reduced --origin http://127.0.0.1:3940/mcp \
+  --read https://omnifocus.example.com/mcp --read-credentials <probe-read.env>
+bun src/probe/cli.ts refused --endpoint https://omnifocus.example.com/mcp \
+  --credentials <probe-read.env> --by origin
+```
+
+`refused` exits 0 only when the layer named by `--by` refused the token: the
+origin, with its 403, after the token's entry is removed, or Cloudflare, after
+the token is deleted.
+
+To probe on real OmniFocus before the public listener changes, run a temporary
+listener on port 3941 pinned with `--scope` to an entry with no caller, whose
+folder is the fixture's root folder. Start it as a LaunchAgent through the
+signed launcher, like the [attended consent job](#one-attended-consent-grant),
+with `KeepAlive` false, after a `doctor` job without `--request-consent` reports
+`granted`. Boot it out and delete its plist and installation afterward.
 
 ## Mac Mini public deployment example
 
@@ -137,7 +340,10 @@ The public service is `com.example.omnifocus-mcp-public`, bound only to
 `https://example.cloudflareaccess.com`, using the team domain placeholder above.
 The Access application owner supplies the application audience. Replace
 `YOUR_ACCESS_AUDIENCE` in both public LaunchAgent templates with that value.
-Changing the audience does not require rebuilding the package.
+Changing the audience does not require rebuilding the package. Both templates
+pass `--scopes` with a `scopes.json` beside the installation; write that file,
+mode 600, before loading the agent, or remove the option to give every caller
+Access admits the whole database. See [Scoped access](#scoped-access).
 
 Install a pinned npm artifact in:
 
@@ -183,9 +389,10 @@ the signed launcher bundle does.
    launchctl kickstart -k gui/$(id -u)/com.example.omnifocus-mcp
    ```
 
-6. Verify the fallback on localhost: the startup log line names the version and
-   mode, `initialize` reports the version and `serverInfo.icons`, `tools/list`
-   has 30 tools in full mode (17 in read-only), and a real read succeeds. Then
+6. Verify the fallback on localhost: the startup log line names the version,
+   mode, and `scopes off`, `initialize` reports the version and
+   `serverInfo.icons`, `tools/list` has 30 tools in full mode (17 in read-only),
+   and a real read succeeds. Then
    run the release's acceptance on scratch objects, delete them by ID, and
    confirm nothing with the scratch prefix remains.
 7. Only then repeat steps 3 to 5 for the public listener
@@ -193,6 +400,9 @@ the signed launcher bundle does.
    assertion even on localhost, so verify what can be seen without one: the
    startup log line, a 401 for a request with no assertion, and
    `bridge=first-answer` in its log once an authenticated client has called it.
+   With a scope table, run `--check-scopes` before the restart, confirm the
+   startup line's `scopes <n>`, and confirm the primary agent's next call logs
+   no `access=denied` line.
 8. Confirm both plists still match the hashes from step 1.
 
 To roll a listener back, restore its backup into the package directory and

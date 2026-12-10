@@ -34,6 +34,7 @@ const ERROR_CODES = {
   bridge_error: { statusCode: 502, changes: 'unknown' },
   timeout: { statusCode: 504, changes: 'unknown' },
   expired: { statusCode: 504, changes: 'none' },
+  forbidden: { statusCode: 403, changes: 'none' },
   unresponsive: { statusCode: 503, changes: 'none' },
   busy: { statusCode: 503, changes: 'none' },
 } as const satisfies Record<string, { statusCode: number; changes: Changes }>;

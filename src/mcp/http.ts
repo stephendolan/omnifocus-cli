@@ -4,6 +4,7 @@ import { createExecutionGate } from '../lib/execution-gate.js';
 import { createAccessVerifier, type AccessConfig } from './access.js';
 import { createMcpServer, type McpServerOptions } from './server.js';
 import { loadMcpIcons } from './icons.js';
+import { createAuthorizer, type ScopeTable } from './scopes.js';
 
 const LOOPBACK_HOSTNAMES = ['localhost', '127.0.0.1'];
 const MAX_IN_FLIGHT_REQUESTS = 16;
@@ -45,6 +46,12 @@ async function handleMcpRequest(
 // add the names a reverse proxy such as `tailscale serve` forwards with `allowedHostnames`.
 export interface McpHttpOptions extends Omit<McpServerOptions, 'execute'> {
   access?: AccessConfig;
+  /**
+   * Gives each caller Access verifies the scope its entry names, and refuses
+   * a caller with no entry. Without it, every verified caller has the whole
+   * database. `scope`, by contrast, serves every request under one scope.
+   */
+  scopes?: ScopeTable;
 }
 
 export function runMcpHttpServer(
@@ -52,8 +59,18 @@ export function runMcpHttpServer(
   allowedHostnames: string[] = [],
   options: McpHttpOptions = {}
 ): Promise<Server> {
+  // Either combination would serve some caller more than its scope: a table
+  // without Access has no principal to look up, and Access decides each
+  // caller's scope, which would replace a pinned one.
+  if (options.scopes && !options.access) {
+    return Promise.reject(new Error('A scope table requires Cloudflare Access'));
+  }
+  if (options.scope && (options.access || options.scopes)) {
+    return Promise.reject(new Error('A pinned scope cannot be combined with Cloudflare Access'));
+  }
   const icons = options.icons ?? loadMcpIcons();
   const verifyAccess = options.access ? createAccessVerifier(options.access) : undefined;
+  const authorize = createAuthorizer(options.scopes, options.log);
   const hostnames = new Set([...LOOPBACK_HOSTNAMES, ...allowedHostnames].map(normalizeHostname));
   let inFlight = 0;
   // One gate for the listener: every request shares its capacity and its view of bridge health.
@@ -87,15 +104,24 @@ export function runMcpHttpServer(
       inFlight--;
     });
     async function dispatch() {
+      let scope = options.scope;
       if (verifyAccess) {
+        let claims: Awaited<ReturnType<typeof verifyAccess>>;
         try {
-          await verifyAccess(req.headers['cf-access-jwt-assertion']);
+          claims = await verifyAccess(req.headers['cf-access-jwt-assertion']);
         } catch {
           sendError(res, 401, 'Invalid or missing Cloudflare Access assertion');
           return;
         }
+        // Decided before any MCP message is read.
+        const authorization = authorize(claims);
+        if (!authorization.allowed) {
+          sendError(res, 403, 'This caller has no access to this server');
+          return;
+        }
+        scope = authorization.scope;
       }
-      if (!res.destroyed) await handleMcpRequest(req, res, { ...options, icons, execute });
+      if (!res.destroyed) await handleMcpRequest(req, res, { ...options, icons, execute, scope });
     }
     dispatch().catch((error: unknown) => {
       if (!res.headersSent) {

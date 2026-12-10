@@ -23,6 +23,12 @@ export interface ToolDefinition<Schema extends z.ZodType = z.ZodType> {
    * writes, and for get_perspective_tasks, which switches the front window.
    */
   readOnly: boolean;
+  /**
+   * Whether a caller limited to folders is offered the tool. False for the
+   * Inbox readers, the perspective tools, and the tag writes, whose subject
+   * lies outside any folder.
+   */
+  scoped: boolean;
   inputSchema: Schema;
   run(of: OmniFocus, args: z.output<Schema>): Promise<unknown>;
 }
@@ -45,6 +51,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'list_tasks',
     description: 'List tasks with optional filtering',
     readOnly: true,
+    scoped: true,
     inputSchema: taskFilters,
     run: (of, filters) => of.listTasks(filters),
   }),
@@ -53,6 +60,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       'Get a task by ID or unique name, including its parent, direct child IDs, and Complete with last action setting',
     readOnly: true,
+    scoped: true,
     inputSchema: reference('Task ID or unique name'),
     run: (of, { idOrName }) => of.getTask(idOrName),
   }),
@@ -60,6 +68,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'create_task',
     description: 'Create a task in the Inbox, in a project, or under an existing parent task',
     readOnly: false,
+    scoped: true,
     inputSchema: taskCreate,
     run: (of, options) => of.createTask(options),
   }),
@@ -68,6 +77,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       'Update task fields, move to the Inbox, a project, or a parent task, or reorder before/after an exact sibling task ID',
     readOnly: false,
+    scoped: true,
     inputSchema: taskUpdate.safeExtend({ idOrName: z.string() }),
     run: (of, { idOrName, ...options }) => of.updateTask(idOrName, options),
   }),
@@ -75,6 +85,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'delete_task',
     description: 'Delete a task',
     readOnly: false,
+    scoped: true,
     inputSchema: reference('Task ID or unique name'),
     run: (of, { idOrName }) => of.deleteTask(idOrName),
   }),
@@ -82,6 +93,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'search_tasks',
     description: 'Search tasks by name or note content',
     readOnly: true,
+    scoped: true,
     inputSchema: z.strictObject({ query: z.string().describe('Search query') }),
     run: (of, { query }) => of.searchTasks(query),
   }),
@@ -89,6 +101,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_task_stats',
     description: 'Get task statistics',
     readOnly: true,
+    scoped: true,
     inputSchema: noArguments,
     run: (of) => of.getTaskStats(),
   }),
@@ -96,6 +109,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'list_inbox',
     description: 'List remaining inbox tasks, including subtasks',
     readOnly: true,
+    scoped: false,
     inputSchema: noArguments,
     run: (of) => of.listInboxTasks(),
   }),
@@ -103,6 +117,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_inbox_count',
     description: 'Get the number of remaining inbox tasks',
     readOnly: true,
+    scoped: false,
     inputSchema: noArguments,
     run: async (of) => ({ count: await of.getInboxCount() }),
   }),
@@ -110,6 +125,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'list_projects',
     description: 'List projects with optional filtering',
     readOnly: true,
+    scoped: true,
     inputSchema: projectFilters,
     run: (of, filters) => of.listProjects(filters),
   }),
@@ -118,6 +134,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       'Get a project by ID or unique name, including its Complete with last action setting',
     readOnly: true,
+    scoped: true,
     inputSchema: reference('Project ID or unique name'),
     run: (of, { idOrName }) => of.getProject(idOrName),
   }),
@@ -125,6 +142,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'create_project',
     description: 'Create a project with folder and parallel, sequential, or single-action type',
     readOnly: false,
+    scoped: true,
     inputSchema: projectCreate,
     run: (of, options) => of.createProject(options),
   }),
@@ -133,6 +151,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       'Update project fields or reorder relative to a sibling project. Use one of before or after, without folder, status, or completed.',
     readOnly: false,
+    scoped: true,
     inputSchema: projectMutation.safeExtend({ idOrName: z.string() }),
     run: (of, { idOrName, ...options }) => of.updateProject(idOrName, options),
   }),
@@ -140,6 +159,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'delete_project',
     description: 'Delete a project',
     readOnly: false,
+    scoped: true,
     inputSchema: reference('Project ID or unique name'),
     run: (of, { idOrName }) => of.deleteProject(idOrName),
   }),
@@ -147,6 +167,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_project_stats',
     description: 'Get project statistics',
     readOnly: true,
+    scoped: true,
     inputSchema: noArguments,
     run: (of) => of.getProjectStats(),
   }),
@@ -154,6 +175,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'list_perspectives',
     description: 'List all available perspectives',
     readOnly: true,
+    scoped: false,
     inputSchema: noArguments,
     run: (of) => of.listPerspectives(),
   }),
@@ -161,6 +183,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_perspective_rules',
     description: 'Read a custom perspective rule archive as structured JSON',
     readOnly: true,
+    scoped: false,
     inputSchema: reference('Custom perspective identifier or exact name'),
     run: (of, { idOrName }) => of.getPerspectiveRules(idOrName),
   }),
@@ -168,6 +191,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'update_perspective_rules',
     description: 'Replace a custom perspective rule archive with a complete JSON definition',
     readOnly: false,
+    scoped: false,
     inputSchema: z.strictObject({
       idOrName: z.string().describe('Custom perspective identifier or exact name'),
       definition: perspectiveRulesSchema.describe(
@@ -180,6 +204,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_perspective_tasks',
     description: 'Get tasks from a specific perspective',
     readOnly: false,
+    scoped: false,
     inputSchema: z.strictObject({
       name: z.string().describe('Perspective name (e.g., Inbox, Flagged, or custom perspective)'),
     }),
@@ -189,6 +214,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'list_tags',
     description: 'List all tags with optional filtering and sorting',
     readOnly: true,
+    scoped: true,
     inputSchema: tagListOptions,
     run: (of, options) => of.listTags(options),
   }),
@@ -196,6 +222,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_tag',
     description: 'Get a specific tag by ID or name',
     readOnly: true,
+    scoped: true,
     inputSchema: reference('Tag ID, name, or path (e.g., "Parent/Child")'),
     run: (of, { idOrName }) => of.getTag(idOrName),
   }),
@@ -203,6 +230,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'create_tag',
     description: 'Create a new tag',
     readOnly: false,
+    scoped: false,
     inputSchema: tagCreate,
     run: (of, options) => of.createTag(options),
   }),
@@ -210,6 +238,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'update_tag',
     description: 'Update tag fields or parent by ID, unique name, or path; null moves to root',
     readOnly: false,
+    scoped: false,
     inputSchema: tagUpdate.safeExtend({ idOrName: z.string() }),
     run: (of, { idOrName, ...options }) => of.updateTag(idOrName, options),
   }),
@@ -217,6 +246,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'delete_tag',
     description: 'Delete a tag',
     readOnly: false,
+    scoped: false,
     inputSchema: reference('Tag ID, name, or path'),
     run: (of, { idOrName }) => of.deleteTag(idOrName),
   }),
@@ -224,6 +254,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_tag_stats',
     description: 'Get tag statistics',
     readOnly: true,
+    scoped: true,
     inputSchema: noArguments,
     run: (of) => of.getTagStats(),
   }),
@@ -231,6 +262,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'list_folders',
     description: 'List all folders',
     readOnly: true,
+    scoped: true,
     inputSchema: folderFilters,
     run: (of, filters) => of.listFolders(filters),
   }),
@@ -238,6 +270,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_folder',
     description: 'Get a specific folder by ID or unique name',
     readOnly: true,
+    scoped: true,
     inputSchema: z.strictObject({
       idOrName: z.string().describe('Folder ID or unique name'),
       includeDropped: z.boolean().optional().describe('Include dropped children'),
@@ -249,6 +282,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       'Create or reuse a folder with an exact name under the selected parent or library root',
     readOnly: false,
+    scoped: true,
     inputSchema: folderCreate,
     run: (of, { name, parent }) => of.createFolder(name, parent),
   }),
@@ -256,6 +290,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'delete_folder',
     description: 'Delete an empty folder',
     readOnly: false,
+    scoped: true,
     inputSchema: reference('Folder ID or unique name'),
     run: (of, { idOrName }) => of.deleteFolder(idOrName),
   }),

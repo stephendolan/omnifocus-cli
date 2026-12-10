@@ -8,7 +8,7 @@ import {
   wrapOmniScript,
 } from './bridge.js';
 import { consentPreflight, OMNIFOCUS_BUNDLE_ID } from './consent.js';
-import { OmniFocusError } from './errors.js';
+import { OmniFocusCliError, OmniFocusError } from './errors.js';
 import {
   folderCreate,
   folderFilters,
@@ -25,6 +25,7 @@ import {
   taskUpdate,
 } from './mutations.js';
 import { parsePerspectiveRules } from './perspective-rules.js';
+import { scriptScope, type AccessScope } from './scope.js';
 import type {
   Task,
   Project,
@@ -52,11 +53,25 @@ import type {
 // get_perspective_tasks waits for OmniFocus to redraw the front window.
 const PERSPECTIVE_TIMEOUT_MS = 60_000;
 
-const WHOLE_DATABASE: Scope = { whole: true };
-
 export class OmniFocus {
   private executeJXA = runOsascript;
-  private scope: Scope = WHOLE_DATABASE;
+  private scope: Scope = { whole: true };
+  private writable = true;
+
+  /**
+   * This client limited to a caller's scope. A full scope is this client
+   * itself. Any other is a view of it that shares its methods and bridge, so
+   * whatever stands in for them, such as a test's spy, applies to the view
+   * too. Each script the view runs carries the scope's folders, and a read
+   * scope cannot write.
+   */
+  forScope(scope: AccessScope): OmniFocus {
+    if (scope.access === 'full') return this;
+    const view = Object.create(this) as OmniFocus;
+    view.scope = scriptScope(scope);
+    view.writable = scope.access === 'read-write';
+    return view;
+  }
 
   /**
    * Runs one runtime function inside OmniFocus and returns its value. The
@@ -104,8 +119,13 @@ export class OmniFocus {
     return this.run(false, operation, args as A, timeoutMs);
   }
 
-  /** Runs an operation that changes the database. */
+  /** Runs an operation that changes the database. A client that may only read refuses it here. */
   private write<A, R>(operation: (args: A, universe: Universe) => R, args: A): Promise<R> {
+    if (!this.writable) {
+      return Promise.reject(
+        new OmniFocusCliError('This caller can read but not change OmniFocus', 403)
+      );
+    }
     return this.run(true, operation, args);
   }
 

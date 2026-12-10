@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 
 export interface AccessConfig {
   teamDomain: string;
@@ -15,13 +15,15 @@ export function createAccessVerifier(config: AccessConfig) {
     timeoutDuration: 5000,
   });
 
-  return async (assertion: string | string[] | undefined): Promise<void> => {
+  /** Verifies an assertion and returns its claims, which say who the caller is. */
+  return async (assertion: string | string[] | undefined): Promise<JWTPayload> => {
     if (typeof assertion !== 'string' || !assertion) throw new Error('Access assertion required');
-    await jwtVerify(assertion, keys, {
+    const { payload } = await jwtVerify(assertion, keys, {
       issuer,
       audience: config.audience,
       algorithms: ['RS256'],
       requiredClaims: ['exp'],
     });
+    return payload;
   };
 }

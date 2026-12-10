@@ -1,9 +1,15 @@
 # Scoped access for the MCP server: plan
 
-Phase 1 of 2, written December 9, 2026. This is a plan; nothing here is built.
-Line numbers refer to the 2.16.0 source in the working tree (see
+Phase 1 of 2, written December 9, 2026. Phase 2 built it in 2.17.0, and
+[Scoped access](mcp-operations.md#scoped-access) in `docs/mcp-operations.md` is
+the operator reference. Where the build departs from the plan is listed under
+[As built](#as-built). Line numbers refer to the 2.16.0 source (see
 [Preconditions](#preconditions)). Hostnames, labels, and identifiers are the
 placeholders the rest of `docs/` uses.
+
+**A scoped agent must only ever be given the public URL.** A scope applies only
+on a listener that verifies Cloudflare Access. The Tailscale fallback listener
+on port 3939 cannot be scoped: anything that reaches it has the whole database.
 
 The outcome wanted: a caller holding one Cloudflare Access service token can be
 limited to a set of OmniFocus folders, read or read-write, and cannot read or
@@ -1196,5 +1202,77 @@ reasons are in the two lists that follow.
 - When phase 2 lands, the durable parts of this plan belong in
   `docs/mcp-operations.md` (capability and authentication boundaries, the
   deployment example and its plist templates, the upgrade acceptance), the
-  README, `AGENTS.md`, and `CHANGELOG.md`. This file should be deleted in that
-  change.
+  README, `AGENTS.md`, and `CHANGELOG.md`. The owner chose to keep this file
+  as the design record.
+
+## As built
+
+Where phase 2 departs from the plan, each time toward the option that fails
+closed or that the tools allow:
+
+- **A tag's `modified` is `null` for a folder scope** from the start, not shown
+  until O4 decides. `lastActivity` for a scoped caller comes from the tag's
+  `added` date and the scope's own tasks.
+- **"Remaining" for a scoped tag count is computed, not intersected.** A task
+  counts when it is not completed, `effectiveActive`, and not the root task of
+  a single-action list. On the live database this matched
+  `Tag.remainingTasks` on every tag, and it does not depend on tasks outside
+  the scope. The fake database's `remainingTasks` follows the same rule.
+- **A capture's existence check** reads the Inbox's top level for a folder
+  scope, and `flattenedTasks` for the whole database, as before.
+- **The scoped walk lists folders in pre-order, each with its projects**, which
+  can order projects differently from `flattenedProjects`.
+- **`create_task` with `before` or `after`** is a schema error: `taskCreate` is
+  strict and has neither, so the probe asserts the error and that nothing was
+  created.
+- **A call the MCP SDK rejects**, for a tool the caller lacks or arguments its
+  schema refuses, never reaches a tool handler. For a folder scope the server
+  wraps the SDK's `tools/call` handler and logs such a call as
+  `error=unknown_tool` or `error=invalid_arguments`, naming the tool only when
+  some tool has that name.
+- **A first refusal is one log line**, the first-request line with
+  `access=denied`; later refusals of the same principal log their own.
+- **A `common_name` that is not a Cloudflare Client ID** (32 hex digits and
+  `.access`) is labeled by a digest, `service-token:#` and eight hex digits,
+  because its first eight characters could be all of it. A scope file error
+  never repeats an unknown key, which could be an identifier pasted as one.
+- **Every listener's startup line names its scoping**, `scopes off` included,
+  the fallback too.
+- **O4 cannot rename the decoy folder**, because no tool renames a folder. It
+  adds and removes a folder inside the decoy, and renames PD.
+- **`runMcpHttpServer` refuses a scope table without Access, and a pinned scope
+  with Access**, so the library cannot be configured into serving more than a
+  scope even when the CLI's checks are bypassed.
+- **Finding the roots scans `flattenedFolders`** on every call, as planned.
+  Its cost grows with the whole database, not with any reference a caller
+  sends, so it reveals the database's size, which is not a fact about any
+  object outside the scope; it is far below the jitter of an Apple event.
+- **O3 brackets each phase with its own snapshots**: the refused writes and the
+  sweep, which may change nothing at all, and the scoped writes, which may
+  change nothing outside the scope. For the writes the snapshot leaves out the
+  tags and the scope's root inside the outer folder, both of which the writes
+  change legitimately. On a mismatch the run reports the phase and does not
+  repeat the writes to find the call: repeating them would change a real
+  database again. Captures are deleted as soon as they are checked, so the
+  Inbox holds them for seconds.
+- **O4 reads `list_tags`** and keeps only the fixture's tags, since anyone using
+  the database can change the others during a run.
+- **The transport cases** run for a caller given a credential file: identity
+  headers of its own must leave its tools and folders unchanged, and the
+  listener's own address, given with `--origin`, must answer 401 to a missing
+  or forged assertion. The check after a token's entry is removed, and again
+  after the token is deleted, is the probe's `refused` command, one request
+  each.
+- **What shows through from above the scope's roots.** A dropped folder above a
+  root makes everything inside effectively dropped, as OmniFocus computes it:
+  `effectivelyActive`, `remainingProjectCount`, the default filters of
+  `list_tasks`, `list_projects`, and `list_folders`, and the order of the
+  candidates for an ambiguous folder name all reflect it. This is the one bit section 4 accepts.
+  Hiding it would mean recomputing OmniFocus's statuses inside the scope, which
+  would show an agent dropped work as active. Place scope roots where no
+  folder above them is dropped.
+- **The scope a script carries has no access level.** A read scope is enforced
+  twice in Node: its tools are not registered, and `OmniFocus.write()` refuses
+  a client bound to it. Nothing inside OmniFocus repeats the check, so a write
+  operation routed through `read()` by mistake, with a tool marked read-only,
+  would write.

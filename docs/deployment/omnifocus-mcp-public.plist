@@ -10,6 +10,7 @@
     <string>--mode</string><string>full</string>
     <string>--access-team-domain</string><string>https://example.cloudflareaccess.com</string>
     <string>--access-audience</string><string>YOUR_ACCESS_AUDIENCE</string>
+    <string>--scopes</string><string>__INSTALL_ROOT__/scopes.json</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

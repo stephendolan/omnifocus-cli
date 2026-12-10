@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { mockJxaEnvironment } from './fixtures/mock-jxa.js';
@@ -295,6 +297,147 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
         statusCode: 400,
         changes: 'none',
       },
+    });
+  });
+  describe('a listener pinned to a scope', () => {
+    let dir: string;
+    let scopes: string;
+    beforeAll(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'of-scopes-'));
+      scopes = join(dir, 'scopes.json');
+      // id-1 is the seeded folder; see fixtures/omni-context.ts.
+      await writeFile(
+        scopes,
+        JSON.stringify({
+          scopes: [
+            { name: 'seeded', access: 'read-write', folders: ['id-1'] },
+            {
+              name: 'muse',
+              serviceToken: '0f1e2d3c4b5a69788796a5b4c3d2e1f0.access',
+              access: 'full',
+            },
+          ],
+        }),
+        { mode: 0o600 }
+      );
+    });
+    afterAll(() => rm(dir, { recursive: true, force: true }));
+
+    it('checks the scope file and refuses options that would widen a scope', async () => {
+      expect(await cli('mcp', '--check-scopes', '--scopes', scopes)).toEqual({
+        exitCode: 0,
+        json: {
+          scopes: [
+            { name: 'seeded', access: 'read-write', folders: 1, principal: null },
+            { name: 'muse', access: 'full', folders: 0, principal: 'service-token:0f1e2d3c' },
+          ],
+        },
+      });
+      const refusals: Array<[string[], string]> = [
+        [
+          ['--scopes', scopes],
+          '--scopes or OMNIFOCUS_MCP_SCOPES requires the Cloudflare Access options, or --scope',
+        ],
+        [
+          ['--scope', 'seeded'],
+          '--scope and --check-scopes require --scopes or OMNIFOCUS_MCP_SCOPES',
+        ],
+        [
+          ['--scopes', scopes, '--scope', 'other'],
+          '--scope names no entry in the scope file: other',
+        ],
+        [
+          [
+            '--http',
+            '0',
+            '--scopes',
+            scopes,
+            '--scope',
+            'seeded',
+            '--access-team-domain',
+            'https://example.cloudflareaccess.com',
+            '--access-audience',
+            'audience',
+          ],
+          '--scope cannot be combined with Cloudflare Access options',
+        ],
+        [
+          ['--scopes', join(dir, 'missing.json')],
+          `Scope file cannot be read: ${join(dir, 'missing.json')}`,
+        ],
+      ];
+      for (const [args, detail] of refusals) {
+        expect(await cli('mcp', ...args)).toMatchObject({
+          exitCode: 1,
+          json: { error: { detail } },
+        });
+      }
+    });
+
+    it('serves only the scope, and says so when it starts', async () => {
+      const child = spawn(
+        'node',
+        [distCli, 'mcp', '--http', '0', '--scopes', scopes, '--scope', 'seeded'],
+        {
+          env: fixture.env,
+          stdio: ['ignore', 'ignore', 'pipe'],
+        }
+      );
+      try {
+        const startup = await new Promise<string>((resolve, reject) => {
+          let output = '';
+          child.stderr.setEncoding('utf8');
+          child.stderr.on('data', (chunk: string) => {
+            output += chunk;
+            const line = output.split('\n').find((text) => text.includes('listening on'));
+            if (line) resolve(line);
+          });
+          child.on('exit', (code) =>
+            reject(new Error(`server exited with code ${code}: ${output}`))
+          );
+        });
+        expect(startup).toMatch(
+          /listening on http:\/\/127\.0\.0\.1:\d+\/mcp \(mode full, scope seeded\)$/
+        );
+        const port = Number(/127\.0\.0\.1:(\d+)/.exec(startup)![1]);
+        const call = async (name: string, args: Record<string, unknown> = {}) => {
+          const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name, arguments: args },
+            }),
+          });
+          const { result } = await response.json();
+          const text: string = result.content[0].text;
+          return { isError: Boolean(result.isError), text, value: () => JSON.parse(text) };
+        };
+        expect(
+          (await call('list_tasks')).value().map((task: { name: string }) => task.name)
+        ).toEqual(['Seeded project', 'Seeded task']);
+        expect(
+          (await call('get_task', { idOrName: 'Seeded inbox task' })).value().error
+        ).toMatchObject({
+          code: 'not_found',
+        });
+        expect((await call('create_task', { name: 'Captured' })).value()).toMatchObject({
+          name: 'Captured',
+          note: 'Captured through scope seeded.',
+          project: null,
+        });
+        expect(await call('list_inbox')).toMatchObject({
+          isError: true,
+          text: expect.stringContaining('Tool list_inbox not found'),
+        });
+      } finally {
+        child.kill();
+      }
     });
   });
 });

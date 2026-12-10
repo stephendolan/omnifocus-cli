@@ -2,7 +2,10 @@ import type { AddressInfo } from 'node:net';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import packageJson from '../../package.json' with { type: 'json' };
 import { withErrorHandling } from '../lib/command-utils.js';
+import { outputJson } from '../lib/output.js';
+import type { AccessScope } from '../lib/scope.js';
 import { runMcpHttpServer } from '../mcp/http.js';
+import { loadScopeTable, summarizeScopeTable, type ScopeTable } from '../mcp/scopes.js';
 import { runMcpServer } from '../mcp/server.js';
 import type { CapabilityMode } from '../mcp/capabilities.js';
 
@@ -50,6 +53,14 @@ export function createMcpCommand(): Command {
         'Required Cloudflare Access application audience'
       ).env('CF_ACCESS_AUDIENCE')
     )
+    .addOption(
+      new Option(
+        '--scopes <file>',
+        'Give each Access caller the scope its entry in this file names, and refuse any other'
+      ).env('OMNIFOCUS_MCP_SCOPES')
+    )
+    .option('--scope <name>', 'Serve every request under this entry of the scope file')
+    .option('--check-scopes', 'Validate the scope file, print a summary, and exit')
     .action(
       withErrorHandling(
         async (options: {
@@ -58,6 +69,9 @@ export function createMcpCommand(): Command {
           mode: CapabilityMode;
           accessTeamDomain?: string;
           accessAudience?: string;
+          scopes?: string;
+          scope?: string;
+          checkScopes?: boolean;
         }) => {
           const accessRequested =
             options.accessTeamDomain !== undefined || options.accessAudience !== undefined;
@@ -69,8 +83,34 @@ export function createMcpCommand(): Command {
               'Cloudflare Access requires --http, --access-team-domain and --access-audience together'
             );
           }
+          if (
+            (options.scope !== undefined || options.checkScopes) &&
+            options.scopes === undefined
+          ) {
+            throw new Error('--scope and --check-scopes require --scopes or OMNIFOCUS_MCP_SCOPES');
+          }
+          const table: ScopeTable | undefined =
+            options.scopes === undefined ? undefined : loadScopeTable(options.scopes);
+          if (options.checkScopes) {
+            outputJson(summarizeScopeTable(table!));
+            return;
+          }
+          let scope: AccessScope | undefined;
+          if (options.scope !== undefined) {
+            if (accessRequested) {
+              throw new Error('--scope cannot be combined with Cloudflare Access options');
+            }
+            scope = table!.named(options.scope);
+            if (!scope)
+              throw new Error(`--scope names no entry in the scope file: ${options.scope}`);
+          } else if (table && !accessRequested) {
+            // Without Access there is no principal to look up, and so no scope to give.
+            throw new Error(
+              '--scopes or OMNIFOCUS_MCP_SCOPES requires the Cloudflare Access options, or --scope'
+            );
+          }
           if (options.http === undefined) {
-            await runMcpServer({ mode: options.mode, log });
+            await runMcpServer({ mode: options.mode, scope, log });
             return;
           }
           const server = await runMcpHttpServer(
@@ -85,11 +125,18 @@ export function createMcpCommand(): Command {
                     audience: options.accessAudience!,
                   }
                 : undefined,
+              scopes: scope ? undefined : table,
+              scope,
             }
           );
           const { port } = server.address() as AddressInfo;
+          const scoping = scope
+            ? `scope ${scope.name}`
+            : table
+              ? `scopes ${table.entries.length}`
+              : 'scopes off';
           log(
-            `OmniFocus MCP server ${packageJson.version} listening on http://127.0.0.1:${port}/mcp (mode ${options.mode})`
+            `OmniFocus MCP server ${packageJson.version} listening on http://127.0.0.1:${port}/mcp (mode ${options.mode}, ${scoping})`
           );
         }
       )
