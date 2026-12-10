@@ -1,4 +1,5 @@
 import * as omni from '../omni/runtime.js';
+import type { Scope, Universe } from '../omni/runtime.js';
 import {
   composeOmniScript,
   decodeOmniResult,
@@ -51,22 +52,26 @@ import type {
 // get_perspective_tasks waits for OmniFocus to redraw the front window.
 const PERSPECTIVE_TIMEOUT_MS = 60_000;
 
+const WHOLE_DATABASE: Scope = { whole: true };
+
 export class OmniFocus {
   private executeJXA = runOsascript;
+  private scope: Scope = WHOLE_DATABASE;
 
   /**
    * Runs one runtime function inside OmniFocus and returns its value. The
-   * script carries the moment this call stops waiting, so a call that times
-   * out here cannot take effect later.
+   * script carries this client's scope, which decides what the function can
+   * reach, and the moment this call stops waiting, so a call that times out
+   * here cannot take effect later.
    */
   private async run<A, R>(
     writes: boolean,
-    operation: (args: A) => R,
+    operation: (args: A, universe: Universe) => R,
     args: A,
     timeoutMs = DEFAULT_TIMEOUT_MS
   ): Promise<R> {
     const deadline = Date.now() + timeoutMs;
-    const script = wrapOmniScript(composeOmniScript(operation, args, deadline));
+    const script = wrapOmniScript(composeOmniScript(operation, args, this.scope, deadline));
     try {
       return decodeOmniResult<R>(await this.executeJXA(script, timeoutMs));
     } catch (error) {
@@ -85,14 +90,22 @@ export class OmniFocus {
   }
 
   /** Runs an operation that only reads, so no failure of it changes anything. */
-  private read<R>(operation: () => R): Promise<R>;
-  private read<A, R>(operation: (args: A) => R, args: A, timeoutMs?: number): Promise<R>;
-  private read<A, R>(operation: (args: A) => R, args?: A, timeoutMs?: number): Promise<R> {
+  private read<R>(operation: (args: null, universe: Universe) => R): Promise<R>;
+  private read<A, R>(
+    operation: (args: A, universe: Universe) => R,
+    args: A,
+    timeoutMs?: number
+  ): Promise<R>;
+  private read<A, R>(
+    operation: (args: A, universe: Universe) => R,
+    args?: A,
+    timeoutMs?: number
+  ): Promise<R> {
     return this.run(false, operation, args as A, timeoutMs);
   }
 
   /** Runs an operation that changes the database. */
-  private write<A, R>(operation: (args: A) => R, args: A): Promise<R> {
+  private write<A, R>(operation: (args: A, universe: Universe) => R, args: A): Promise<R> {
     return this.run(true, operation, args);
   }
 

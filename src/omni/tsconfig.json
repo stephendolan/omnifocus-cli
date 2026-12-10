@@ -9,5 +9,11 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "files": ["../types/omniautomation.d.ts", "globals.ts", "document.ts", "runtime.ts", "type-assertions.ts"]
+  "files": [
+    "../types/omniautomation.d.ts",
+    "globals.ts",
+    "universe.ts",
+    "runtime.ts",
+    "type-assertions.ts"
+  ]
 }

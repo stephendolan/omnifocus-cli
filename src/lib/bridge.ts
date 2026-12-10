@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as runtime from '../omni/runtime.js';
+import type { Scope, Universe } from '../omni/runtime.js';
+import * as universe from '../omni/universe.js';
 import { AutomationPermissionError, consentPreflight } from './consent.js';
 import { isChanges, isOmniFocusErrorCode, OmniFocusError } from './errors.js';
 
@@ -9,8 +11,9 @@ const execFileAsync = promisify(execFile);
 export const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
-// Operations call their helpers by name, so every runtime function travels with every call.
-const RUNTIME_SOURCE = Object.values(runtime)
+// Operations call their helpers by name, so every function of both runtime
+// modules travels with every call.
+const RUNTIME_SOURCE = [...Object.values(runtime), ...Object.values(universe)]
   .filter((member) => typeof member === 'function')
   .map(String)
   .join('\n');
@@ -18,18 +21,22 @@ const RUNTIME_SOURCE = Object.values(runtime)
 /**
  * Builds the Omni Automation script for one operation. Functions are embedded
  * as source rather than referenced by name, because a bundler may rename them.
- * Arguments go through JSON.parse so that "__proto__" stays an ordinary key.
- * `deadline` is the epoch millisecond after which the script must not run.
+ * Arguments and the scope go through JSON.parse so that "__proto__" stays an
+ * ordinary key. Inside OmniFocus, `openUniverse` turns the scope into the
+ * universe the operation runs against. `deadline` is the epoch millisecond
+ * after which the script must not run.
  */
 export function composeOmniScript<A>(
-  operation: (args: A) => unknown,
+  operation: (args: A, universe: Universe) => unknown,
   args: A,
+  scope: Scope,
   deadline: number
 ): string {
   // A deadline that is not a number would compare false forever and switch the guard off.
   if (!Number.isFinite(deadline)) throw new TypeError(`Invalid script deadline: ${deadline}`);
   const encodedArgs = JSON.stringify(JSON.stringify(args ?? null));
-  return `${RUNTIME_SOURCE}\n(${String(runtime.invoke)})(${String(operation)}, JSON.parse(${encodedArgs}), ${deadline});`;
+  const encodedScope = JSON.stringify(JSON.stringify(scope ?? null));
+  return `${RUNTIME_SOURCE}\n(${String(runtime.invoke)})(${String(operation)}, JSON.parse(${encodedArgs}), ${String(universe.openUniverse)}, JSON.parse(${encodedScope}), ${deadline});`;
 }
 
 /** Wraps an Omni Automation script in the JXA that hands it to OmniFocus. */
