@@ -1,18 +1,15 @@
 // Omni Automation exposes the default Database's members as globals inside
-// evaluateJavascript. Each global takes its type from the generated Database
-// class, so a name OmniFocus does not provide fails the type check.
+// evaluateJavascript. These are the ones that act on objects a caller already
+// holds. Each takes its type from the generated Database class, so a name
+// OmniFocus does not provide fails the type check.
+//
+// The collections that lead to objects (flattenedTasks, inbox, library, and
+// the rest) are declared in universe.ts alone, so that everything else reaches
+// the database through a Universe.
 //
 // This is a .ts file rather than a .d.ts so that skipLibCheck does not hide an
 // unknown member.
 declare global {
-  const flattenedTasks: Database['flattenedTasks'];
-  const flattenedProjects: Database['flattenedProjects'];
-  const flattenedFolders: Database['flattenedFolders'];
-  const flattenedTags: Database['flattenedTags'];
-  const folders: Database['folders'];
-  const tags: Database['tags'];
-  const inbox: Database['inbox'];
-  const library: Database['library'];
   const moveTasks: Database['moveTasks'];
   const moveSections: Database['moveSections'];
   const moveTags: Database['moveTags'];

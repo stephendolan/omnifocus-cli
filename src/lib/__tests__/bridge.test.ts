@@ -17,8 +17,9 @@ function decodeFailure(output: string): OmniFocusError {
 
 describe('composeOmniScript', () => {
   const echo = (args: unknown) => args;
+  const whole = { whole: true } as const;
   const composeOmniScript = <A>(operation: (args: A) => unknown, args: A) =>
-    compose(operation, args, Date.now() + 60_000);
+    compose(operation, args, whole, Date.now() + 60_000);
 
   it('passes arguments as data, whatever characters and keys they hold', () => {
     const args = {
@@ -59,7 +60,7 @@ describe('composeOmniScript', () => {
     const sandbox = { ran: false };
     const mark = new Function('ran = true; return 1') as () => number;
     const expired = decodeFailure(
-      runInNewContext(compose(mark, undefined, Date.now() - 1), sandbox)
+      runInNewContext(compose(mark, undefined, whole, Date.now() - 1), sandbox)
     );
     expect(expired).toMatchObject({
       code: 'expired',
@@ -70,7 +71,7 @@ describe('composeOmniScript', () => {
     expect(sandbox.ran).toBe(false);
     expect(
       decodeOmniResult<number>(
-        runInNewContext(compose(mark, undefined, Date.now() + 60_000), sandbox)
+        runInNewContext(compose(mark, undefined, whole, Date.now() + 60_000), sandbox)
       )
     ).toBe(1);
     expect(sandbox.ran).toBe(true);
@@ -78,7 +79,7 @@ describe('composeOmniScript', () => {
 
   it('refuses to compose a script whose deadline is not a finite number', () => {
     for (const deadline of [Number.NaN, Number.POSITIVE_INFINITY, undefined as unknown as number]) {
-      expect(() => compose(echo, {}, deadline)).toThrow('Invalid script deadline');
+      expect(() => compose(echo, {}, whole, deadline)).toThrow('Invalid script deadline');
     }
   });
 
