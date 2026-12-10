@@ -121,6 +121,7 @@ describe('a folder scope', () => {
   it('treats an object outside its folders exactly as one that does not exist', async () => {
     const w = world();
     const before = await snapshot(w.of);
+    const writes = w.writes();
     const missing = 'zz-no-such-object';
     const attempts: Array<[(ref: string) => Promise<unknown>, string[]]> = [
       [
@@ -163,6 +164,8 @@ describe('a folder scope', () => {
         expect(shape(await failure(attempt(ref)), ref)).toEqual(nothing);
       }
     }
+    // A refusal that wrote and then undid the write would leave the snapshot alone.
+    expect(w.writes()).toBe(writes);
     expect(await snapshot(w.of)).toBe(before);
   });
 
@@ -228,10 +231,12 @@ describe('a folder scope', () => {
       () => client.updateTag('Shared', { name: 'Renamed' }),
       () => client.deleteTag('Shared'),
     ];
+    const written = w.writes();
     for (const attempt of [...calls(w.writer), ...writes(w.writer), ...calls(w.reader)]) {
       expect(await failure(attempt())).toMatchObject({ code: 'forbidden', changes: 'none' });
     }
     expect(w.frontWindow.perspective).toBeNull();
+    expect(w.writes()).toBe(written);
     expect(await snapshot(w.of)).toBe(before);
   });
 

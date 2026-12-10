@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   addInboxTask,
+  deleteById,
   fullCall,
   idOf,
   KIND,
@@ -126,11 +127,18 @@ export interface Caller {
   endpoint: Endpoint;
   writes: boolean;
   scope: string;
+  /**
+   * The same endpoint sending extra headers of the caller's own, for a caller
+   * that reaches the listener through Cloudflare Access.
+   */
+  withHeaders?: (headers: Record<string, string>) => Endpoint;
 }
 
 export interface ProbeOptions {
   full: Endpoint;
   callers: Caller[];
+  /** The listener itself, reached without Cloudflare, sending the given headers. */
+  origin?: (headers: Record<string, string>) => Endpoint;
   /** Every reference outside the scope, or one object of each kind, for the public run. */
   sweep: 'exhaustive' | 'reduced';
   save: (fixture: Fixture) => void;
@@ -152,6 +160,23 @@ function check(condition: unknown, message: string): asserts condition {
 const hex = (bytes: number) => randomBytes(bytes).toString('hex');
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** A string only something outside the scope carries, and how to find it in a text. */
+export interface Marker {
+  value: string;
+  in(text: string): boolean;
+}
+
+/**
+ * A canary is found wherever it appears, including where a hyphen joins it to
+ * the rest of a name. An ID is found only where no other ID character touches
+ * it, because a fake ID such as id-1 begins id-12.
+ */
+export function outsideMarker(value: string, kind: 'canary' | 'id'): Marker {
+  if (kind === 'canary') return { value, in: (text) => text.includes(value) };
+  const pattern = new RegExp(`(?<![A-Za-z0-9_-])${escape(value)}(?![A-Za-z0-9_-])`);
+  return { value, in: (text) => pattern.test(text) };
+}
+
 function stringsIn(value: unknown): string[] {
   if (typeof value === 'string') return [value];
   if (Array.isArray(value)) return value.flatMap(stringsIn);
@@ -169,6 +194,21 @@ const isUnknownTool = (answer: Answer, tool: string) =>
   !answer.ok && answer.text.includes(`Tool ${tool} not found`);
 
 const sortedIds = (items: Array<{ id: string }>) => items.map((item) => item.id).sort();
+
+/** A well-formed Access assertion that no key signed, naming a person who is not the caller. */
+function forgedAssertion(): string {
+  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return [
+    part({ alg: 'RS256', kid: 'forged', typ: 'JWT' }),
+    part({ email: 'owner@example.com', exp: Math.floor(Date.now() / 1000) + 300 }),
+    randomBytes(64).toString('base64url'),
+  ].join('.');
+}
+
+/** A folder as get_folder returns it, without one of its direct children's trees. */
+function withoutChild(folder: { children?: Array<{ id: string }> }, childId: string) {
+  return { ...folder, children: folder.children?.filter((child) => child.id !== childId) };
+}
 
 /**
  * The runs one scoped caller makes of each tool with an argument outside the
@@ -256,6 +296,8 @@ function reads(f: Fixture): Array<[string, Args]> {
     ['get_project_stats', {}],
     ['get_tag', { idOrName: id('tagBoth') }],
     ['get_tag', { idOrName: id('tagInside') }],
+    ['list_tags', {}],
+    ['list_tags', { activeOnly: true }],
     ['get_tag_stats', {}],
     ['list_folders', {}],
     ['list_folders', { includeDropped: true }],
@@ -290,19 +332,19 @@ export class ProbeRun {
     const { full, callers } = this.options;
     await this.preflight();
     for (const caller of callers) await this.surface(caller);
+    for (const caller of callers) await this.transport(caller);
+    if (this.options.origin) await this.origin(this.options.origin);
     for (const caller of callers) await this.readCases(caller);
 
     const baseline = new Map<Caller, string[]>();
     for (const caller of callers) baseline.set(caller, await this.record(caller));
 
     await addInboxTask(full, this.f, this.options.save);
-    const before = await this.snapshot();
-    for (const caller of callers) await this.refusals(caller);
-    for (const caller of callers) await this.sweep(caller);
-    const after = await this.snapshot();
-    await this.case('O3: nothing outside the scope changed', async () => {
-      const changed = Object.keys(before).filter((key) => before[key] !== after[key]);
-      check(changed.length === 0, `changed: ${changed.join(', ')}`);
+    await this.unchanged('the refused writes', 'everything', async () => {
+      for (const caller of callers) await this.refusals(caller);
+    });
+    await this.unchanged('the sweep', 'everything', async () => {
+      for (const caller of callers) await this.sweep(caller);
     });
     await removeInboxTask(full, this.f, this.options.save);
 
@@ -327,8 +369,36 @@ export class ProbeRun {
     }
     await this.cleanOutside();
 
-    for (const caller of callers.filter((each) => each.writes)) await this.writes(caller);
+    const writers = callers.filter((each) => each.writes);
+    if (writers.length) {
+      await this.unchanged('the scoped writes', 'outside', async () => {
+        for (const caller of writers) await this.writes(caller);
+      });
+    }
     return this.results;
+  }
+
+  /**
+   * O3: a phase runs between two full-access snapshots, which must match. The
+   * refusals and the sweep may change nothing at all; the scoped writes may
+   * change only what is inside the scope.
+   */
+  private async unchanged(
+    phase: string,
+    extent: 'everything' | 'outside',
+    body: () => Promise<void>
+  ) {
+    const before = await this.snapshot(extent);
+    await body();
+    const after = await this.snapshot(extent);
+    const name =
+      extent === 'everything'
+        ? `O3: ${phase} changed nothing`
+        : `O3: ${phase} changed nothing outside the scope`;
+    await this.case(name, async () => {
+      const changed = Object.keys(before).filter((key) => before[key] !== after[key]);
+      check(changed.length === 0, `changed: ${changed.join(', ')}`);
+    });
   }
 
   /** O1, over every answer the run received, including one that stopped early. */
@@ -354,9 +424,12 @@ export class ProbeRun {
     }
   }
 
-  private outsideMarkers(): string[] {
+  private outsideMarkers(): Marker[] {
     const ids = OUTSIDE.map((key) => this.f.ids[key]).filter((id): id is string => Boolean(id));
-    return [...this.f.canaries, ...ids, ...this.createdOutside];
+    return [
+      ...this.f.canaries.map((value) => outsideMarker(value, 'canary')),
+      ...[...ids, ...this.createdOutside].map((value) => outsideMarker(value, 'id')),
+    ];
   }
 
   /** A call as a scoped caller. Every answer is searched for anything from outside (O1). */
@@ -366,9 +439,11 @@ export class ProbeRun {
     const sent = stringsIn(args).join('\n');
     for (const marker of this.outsideMarkers()) {
       // A reference the caller sent may come back in its own error message.
-      if (sent.includes(marker)) continue;
-      if (new RegExp(`(?<![A-Za-z0-9_-])${escape(marker)}(?![A-Za-z0-9_-])`).test(answer.text)) {
-        this.leaks.push(`${caller.scope} ${tool} ${JSON.stringify(args)} answered with ${marker}`);
+      if (marker.in(sent)) continue;
+      if (marker.in(answer.text)) {
+        this.leaks.push(
+          `${caller.scope} ${tool} ${JSON.stringify(args)} answered with ${marker.value}`
+        );
       }
     }
     if (answer.ok && tool.startsWith('create_')) {
@@ -525,7 +600,7 @@ export class ProbeRun {
       this.calls++;
       const text = JSON.stringify(body ?? null);
       for (const marker of this.outsideMarkers())
-        check(!text.includes(marker), `batch answered with ${marker}`);
+        check(!marker.in(text), `batch answered with ${marker.value}`);
       if (Array.isArray(body)) {
         const inbox = body.find((item: { id?: number }) => item.id === 902) as
           | {
@@ -574,6 +649,64 @@ export class ProbeRun {
         }
       }
     );
+  }
+
+  /**
+   * Identity headers a caller adds itself change nothing: the scope is the
+   * one its verified token maps to. A refusal fails the case too, because it
+   * would mean the caller's own assertion header reached the listener.
+   */
+  private async transport(caller: Caller) {
+    if (!caller.withHeaders) return;
+    const plainTools = (await listTools(caller.endpoint)).map((tool) => tool.name).sort();
+    this.calls++;
+    const plainFolders = (await this.scoped(caller, 'list_folders')).text;
+    await this.case(
+      `transport: ${caller.scope} identity headers of its own change nothing`,
+      async () => {
+        const forged = caller.withHeaders!({
+          'Cf-Access-Authenticated-User-Email': `zz-scope-${this.f.r}@example.com`,
+          'Cf-Access-Jwt-Assertion': forgedAssertion(),
+        });
+        const send = async (method: string, params?: unknown) => {
+          const { status, body } = await forged.post({ jsonrpc: '2.0', id: 1, method, params });
+          this.calls++;
+          check(status === 200, `with headers of its own, ${method} got HTTP ${status}`);
+          return (body as { result?: Record<string, any> } | undefined)?.result;
+        };
+        const tools = (((await send('tools/list'))?.tools ?? []) as ToolInfo[])
+          .map((tool) => tool.name)
+          .sort();
+        check(
+          JSON.stringify(tools) === JSON.stringify(plainTools),
+          `with headers of its own the caller lists ${tools.join(', ')}`
+        );
+        const folders = await send('tools/call', { name: 'list_folders', arguments: {} });
+        check(
+          folders?.content?.[0]?.text === plainFolders,
+          'with headers of its own list_folders differs'
+        );
+      }
+    );
+  }
+
+  /** The listener answers 401 to a request with no assertion or a forged one, as it always has. */
+  private async origin(origin: (headers: Record<string, string>) => Endpoint) {
+    await this.case('transport: the origin refuses a missing or forged assertion', async () => {
+      const attempts: Array<Record<string, string>> = [
+        {},
+        { 'Cf-Access-Jwt-Assertion': forgedAssertion() },
+      ];
+      for (const headers of attempts) {
+        const { status } = await origin(headers).post({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/list',
+        });
+        this.calls++;
+        check(status === 401, `the origin answered HTTP ${status}`);
+      }
+    });
   }
 
   private async readCases(caller: Caller) {
@@ -731,11 +864,21 @@ export class ProbeRun {
     });
   }
 
-  /** O4's record: the text of every read, in order. */
+  /**
+   * O4's record: the text of every read, in order. A tag list keeps only the
+   * fixture's tags, because anyone using the database can change the others.
+   */
   private async record(caller: Caller): Promise<string[]> {
     const texts: string[] = [];
     for (const [tool, args] of reads(this.f)) {
-      texts.push((await this.scoped(caller, tool, args)).text);
+      const answer = await this.scoped(caller, tool, args);
+      texts.push(
+        tool === 'list_tags' && answer.ok
+          ? JSON.stringify(
+              parse<Array<{ name: string }>>(answer).filter((tag) => tag.name.includes(this.f.r))
+            )
+          : answer.text
+      );
     }
     return texts;
   }
@@ -945,10 +1088,18 @@ export class ProbeRun {
     }
   }
 
-  /** O3's record: every fixture object as full access reads it, and the scratch objects at the library root and in the Inbox. */
-  private async snapshot(): Promise<Record<string, string>> {
+  /**
+   * O3's record: fixture objects as full access reads them, and the scratch
+   * objects at the library root and in the Inbox. Limited to the objects
+   * outside, it leaves the tags out, since scoped writes change their tasks,
+   * and the scope's root out of the outer folder's tree.
+   */
+  private async snapshot(extent: 'everything' | 'outside'): Promise<Record<string, string>> {
     const parts: Record<string, string> = {};
-    for (const key of Object.keys(this.f.ids) as Key[]) {
+    const keys = (Object.keys(this.f.ids) as Key[]).filter(
+      (key) => extent === 'everything' || (OUTSIDE as readonly Key[]).includes(key)
+    );
+    for (const key of keys) {
       const kind = KIND[key];
       const tool = {
         task: 'get_task',
@@ -960,7 +1111,11 @@ export class ProbeRun {
         kind === 'folder'
           ? { idOrName: this.id(key), includeDropped: true }
           : { idOrName: this.id(key) };
-      parts[key] = (await callTool(this.options.full, tool, args)).text;
+      const answer = await callTool(this.options.full, tool, args);
+      parts[key] =
+        extent === 'outside' && key === 'outer' && answer.ok
+          ? JSON.stringify(withoutChild(parse(answer), this.id('root')))
+          : answer.text;
     }
     const mine = (name: string) => name.includes(this.f.r);
     const folders = await this.full<Array<{ name: string }>>('list_folders', {
@@ -1102,6 +1257,9 @@ export class ProbeRun {
             seen.project === null && seen.note === mark,
             `full access sees ${JSON.stringify(seen)}`
           );
+          // Other automation reads the Inbox, so a capture stays only for its checks.
+          const problem = await deleteById(this.options.full, 'task', created.id);
+          if (problem) throw new ProbeStop(`Full access: ${problem}`);
         }
         const inbox = await this.full<Array<{ name: string }>>('list_inbox');
         check(
