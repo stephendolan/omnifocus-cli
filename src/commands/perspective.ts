@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { readFile } from 'node:fs/promises';
+import { text } from 'node:stream/consumers';
 import { OmniFocusCliError } from '../lib/errors.js';
 import { parsePerspectiveRules } from '../lib/perspective-rules.js';
 import { outputJson } from '../lib/output.js';
@@ -48,10 +49,19 @@ export function createPerspectiveCommand(): Command {
     .requiredOption('--file <path>', 'JSON definition file (use - for stdin)')
     .action(
       withErrorHandling(async (idOrName, options) => {
-        const text = await readFile(options.file === '-' ? '/dev/stdin' : options.file, 'utf8');
+        let source: string;
+        try {
+          source =
+            options.file === '-' ? await text(process.stdin) : await readFile(options.file, 'utf8');
+        } catch (error) {
+          throw new OmniFocusCliError(
+            `Cannot read perspective rules: ${error instanceof Error ? error.message : error}`,
+            400
+          );
+        }
         let input: unknown;
         try {
-          input = JSON.parse(text);
+          input = JSON.parse(source);
         } catch {
           throw new OmniFocusCliError('Invalid perspective rules: expected a JSON definition', 400);
         }

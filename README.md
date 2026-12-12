@@ -33,6 +33,8 @@ of task list --flagged              # Flagged tasks that are not blocked
 of task list --project "Work"       # Filter by project ID or unique name
 of task list --tag "urgent"         # Filter by tag ID, name, or path
 of task list --completed            # Include completed
+of task list --dropped              # Include dropped
+of task list --completed --dropped  # Include both
 
 of task create "Name" [options]
   --project <name>                  # Assign to project
@@ -53,7 +55,12 @@ of task update <name|id> [options]
   --complete-with-last-action <true|false>
   --name <new-name>                 # Rename
   --parent <idOrName>               # Move under an existing task
-  --project/--tag/--due/--defer/--planned  # Same as create
+  --project <idOrName>              # Move to a project, or use "" for the Inbox
+  --before <task-id> / --after <task-id>  # Reorder among siblings
+  --tag <tags...>                   # Replace tags
+  --due / --defer / --planned       # Set a date, or use "" to clear it
+  --estimate <minutes>              # Set a nonnegative whole number of minutes
+  --note <text>                     # Replace the note
 
 of task view <name|id>              # View details
 of task delete <name|id>            # Delete task
@@ -62,20 +69,30 @@ of task delete <name|id>            # Delete task
 ### Projects
 
 ```bash
-of project list                     # List active projects
+of project list                     # List active and on-hold projects in active folders or at the root
 of project list --folder "Work"     # Filter by folder ID or name
 of project list --status "on hold"  # Filter by status
-of project list --dropped           # Include dropped
+of project list --dropped           # Include finished projects and projects in dropped folders
+of project list --status dropped    # Only dropped projects
 
 of project create "Name" [options]
   --folder <name>                   # Assign to folder
   --tag <tags...>                   # Add tags
   --sequential                      # Sequential project
+  --type <type>                     # parallel, sequential, or single-action
+  --status <status>                 # active, "on hold", dropped, or done
   --complete-with-last-action <true|false>
   --note <text>                     # Add note
 
 of project view <name|id>           # View details
-of project update <name|id> --complete-with-last-action <true|false>
+of project update <name|id> [options]
+  --name <new-name>                 # Rename
+  --complete / --incomplete         # Set status to done or active
+  --folder <idOrName>               # Move to a folder, or use "" for the library root
+  --before <idOrName> / --after <idOrName>  # Reorder among siblings
+  --tag <tags...>                   # Replace tags
+  --sequential / --parallel         # Change execution order
+  --type / --status / --note / --complete-with-last-action  # Same values as create
 of project delete <name|id>         # Delete project
 ```
 
@@ -96,6 +113,7 @@ of tag create "Child" --parent "Parent"  # Nested tag
 of tag view <name|path|id>          # View details
 of tag update <name> --name "New"   # Rename
 of tag update <name> --status "on hold"  # Put on hold
+of tag update <name> --parent ""    # Move to the tag root
 of tag delete <name>                # Delete tag
 ```
 
@@ -108,6 +126,9 @@ of inbox add "Task name"            # Add task to inbox
 of task create "Child" --parent "Inbox group"
 of task update "Existing capture" --parent "Inbox group"
 ```
+
+`inbox add` accepts the same options as `task create`, including
+`--complete-with-last-action`, except for `--project` and `--parent`.
 
 ### Perspectives
 
@@ -156,11 +177,12 @@ for fidelity checks and failure boundaries.
 ### Folders
 
 ```bash
-of folder list                      # List all folders
+of folder list                      # List active folders and their nested children
 of folder list --dropped            # Include dropped
 of folder view "Work"               # View folder details
 of folder create "Work"             # Create or reuse a folder at the library root
 of folder create "Later" --parent "Work"
+of folder delete "Later"            # Delete an empty folder
 ```
 
 `folder create` matches exact names among direct children of the selected parent,
@@ -177,6 +199,16 @@ of task stats                       # Task statistics
 of project stats                    # Project statistics
 of tag stats                        # Tag statistics
 ```
+
+`task stats` includes project root tasks. `avgEstimatedMinutes` includes
+zero-minute estimates and skips tasks with no estimate (`null`).
+
+`project stats` counts tasks inside each remaining project, excluding the
+project root. Dropped tasks count toward project size, but
+they don't count as remaining or completed. A project with one open task, one
+completed task, and one dropped task has `taskCount: 3`, `remainingCount: 1`,
+and a completion rate of 50%. `avgCompletionRate` averages those percentages
+across projects with at least one remaining or completed task.
 
 ### Other
 
@@ -261,7 +293,9 @@ See [MCP operations](docs/mcp-operations.md) for release, health checks, and sep
 
 ## JSON Output
 
-All commands output JSON. Use `--compact` for single-line output.
+Commands print JSON to stdout, including argument errors. Help and version
+output are plain text. `of mcp` uses stdout for the protocol in stdio mode.
+Use `-c` or `--compact` for single-line JSON. To complete a task, use `--complete`.
 
 ```bash
 of task list | jq 'length'                    # Count tasks
@@ -276,8 +310,14 @@ of task list --flagged | jq '.[] | {name, due}'  # Specific fields
   "id": "kXu3B-LZfFH",
   "name": "Task name",
   "completed": false,
+  "completedByChildren": false,
+  "dropped": false,
+  "effectivelyActive": true,
   "flagged": true,
   "project": "Project Name",
+  "projectId": "jP7w23xmz5G",
+  "parentTaskId": null,
+  "childTaskIds": [],
   "tags": ["tag1", "tag2"],
   "due": "2024-01-15T00:00:00.000Z",
   "defer": null,
@@ -328,9 +368,13 @@ readback fails, the fields already written are restored and the restoration is
 checked. Completing and dropping a task run last and are not undone. Each error
 states what the request left behind; see [Errors](#errors).
 
-Names must not be empty, `estimatedMinutes` is a whole number, and a date and
-time must exist: `2026-02-30` and `24:30` are rejected rather than rolled into
-the next month or day. A tag named twice in one request is assigned once.
+Names must not be empty. `estimatedMinutes` accepts nonnegative whole numbers,
+including zero. A tag named twice in one request is assigned once.
+
+Use `YYYY-MM-DD` or an ISO date and time. Without an offset, the CLI uses the
+local clock. It rejects invalid dates such as `2026-02-30` and times the clock
+skips, such as `2026-03-08T02:30` in New York. Use `Z` or an explicit offset
+to specify an instant. Results show dates in UTC.
 
 OmniFocus does not keep every note as written. It stores CR, CRLF, and Unicode
 line separators as line feeds, drops byte order marks and control characters

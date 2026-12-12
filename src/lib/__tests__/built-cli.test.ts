@@ -33,6 +33,49 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
     return { exitCode: result.exitCode, json: JSON.parse(result.stdout) };
   }
 
+  it('returns one compact JSON error for invalid command syntax at every depth', async () => {
+    for (const args of [
+      ['unknown'],
+      ['task', 'unknown'],
+      ['task', 'view'],
+      ['task', 'update', 'Seeded task', '--flag', '--unflag'],
+      ['mcp', '--http', '', '--check-scopes'],
+    ]) {
+      const result = await execFileAsync('node', [distCli, '--compact', ...args], {
+        env: fixture.env,
+      }).catch((error: { code: number; stdout: string; stderr: string }) => error);
+      expect(result).toMatchObject({ code: 1, stderr: '' });
+      const json = JSON.parse(result.stdout);
+      expect(result.stdout).toBe(`${JSON.stringify(json)}\n`);
+      expect(json.error).toMatchObject({ name: 'cli_error', statusCode: 400, changes: 'none' });
+    }
+  });
+
+  it('returns dropped tasks on request', async () => {
+    expect((await cli('task', 'list', '--dropped')).json).toContainEqual(
+      expect.objectContaining({ name: 'Dropped task', dropped: true })
+    );
+  });
+
+  it('captures inbox tasks with the same fields as task create', async () => {
+    const args = [
+      'Quick',
+      '--estimate',
+      '0',
+      '--complete-with-last-action',
+      'false',
+      '--planned',
+      '2026-12-01T09:00-05:00',
+    ];
+    const inbox = await cli('inbox', 'add', ...args);
+    expect(inbox.json).toMatchObject({
+      estimatedMinutes: 0,
+      completedByChildren: false,
+      planned: '2026-12-01T14:00:00.000Z',
+    });
+    expect(inbox).toEqual(await cli('task', 'create', ...args));
+  });
+
   it('reads tasks, projects, tags, folders, and perspectives', async () => {
     const tasks = await cli('task', 'list');
     expect(tasks.exitCode).toBe(0);
@@ -70,8 +113,16 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
     });
   });
 
+  it('reads perspective rules from a Node child process pipe', async () => {
+    const definition = { archivedFilterRules: [], archivedTopLevelFilterAggregation: 'any' };
+    const args = [distCli, 'perspective', 'update-rules', 'Seeded perspective', '--file', '-'];
+    const result = execFileAsync('node', args, { env: fixture.env });
+    result.child.stdin!.end(JSON.stringify(definition));
+    expect(JSON.parse((await result).stdout)).toMatchObject({ definition });
+  });
+
   it('computes statistics', async () => {
-    expect((await cli('task', 'stats')).json).toMatchObject({ totalTasks: 3, activeTasks: 3 });
+    expect((await cli('task', 'stats')).json).toMatchObject({ totalTasks: 4, activeTasks: 3 });
     expect((await cli('project', 'stats')).json).toMatchObject({
       totalProjects: 1,
       projectsWithMostTasks: [{ name: 'Seeded project', taskCount: 1 }],
@@ -369,7 +420,7 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
       for (const [args, detail] of refusals) {
         expect(await cli('mcp', ...args)).toMatchObject({
           exitCode: 1,
-          json: { error: { detail } },
+          json: { error: { detail, name: 'cli_error', statusCode: 400, changes: 'none' } },
         });
       }
     });

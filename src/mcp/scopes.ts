@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { JWTPayload } from 'jose';
 import { z } from 'zod';
+import { OmniFocusCliError } from '../lib/errors.js';
 import type { AccessScope } from '../lib/scope.js';
 
 /**
@@ -169,12 +170,13 @@ export function loadScopeTable(path: string): ScopeTable {
   try {
     text = readFileSync(path, 'utf8');
   } catch {
-    throw new Error(`Scope file cannot be read: ${path}`);
+    throw new OmniFocusCliError(`Scope file cannot be read: ${path}`, 400);
   }
   try {
     return parseScopeTable(text);
   } catch (error) {
-    if (error instanceof ScopeFileError) throw new Error(`Scope file ${path} ${error.message}`);
+    if (error instanceof ScopeFileError)
+      throw new OmniFocusCliError(`Scope file ${path} ${error.message}`, 400);
     throw error;
   }
 }

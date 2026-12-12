@@ -13,8 +13,8 @@ export function createProjectCommand(): Command {
     .alias('ls')
     .description('List projects')
     .option('-f, --folder <name>', 'Filter by folder')
-    .option('-s, --status <status>', 'Filter by status (active, on hold, dropped)')
-    .option('-d, --dropped', 'Include dropped projects')
+    .option('-s, --status <status>', 'Filter by status (active, on hold, dropped, done)')
+    .option('-d, --dropped', 'Include finished projects and projects in dropped folders')
     .action(
       withErrorHandling(async (options) => {
         const of = new OmniFocus();

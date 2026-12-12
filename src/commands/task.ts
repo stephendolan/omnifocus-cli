@@ -5,37 +5,8 @@ import { OmniFocus } from '../lib/omnifocus.js';
 import { parseDateTime } from '../lib/dates.js';
 import type { TaskFilters, UpdateTaskOptions } from '../types.js';
 
-export function createTaskCommand(): Command {
-  const command = new Command('task');
-  command.description('Manage OmniFocus tasks');
-
+export function configureTaskCreation(command: Command): void {
   command
-    .command('list')
-    .alias('ls')
-    .description('List tasks')
-    .option('-f, --flagged', 'Show only flagged tasks')
-    .option('-p, --project <name>', 'Filter by project')
-    .option('-t, --tag <name>', 'Filter by tag')
-    .option('-c, --completed', 'Include completed tasks')
-    .action(
-      withErrorHandling(async (options) => {
-        const of = new OmniFocus();
-        const filters: TaskFilters = {
-          includeCompleted: options.completed,
-          ...(options.flagged && { flagged: true }),
-          ...(options.project !== undefined && { project: options.project }),
-          ...(options.tag !== undefined && { tag: options.tag }),
-        };
-        const tasks = await of.listTasks(filters);
-        outputJson(tasks);
-      })
-    );
-
-  command
-    .command('create <name>')
-    .description('Create a new task')
-    .option('-p, --project <name>', 'Assign to project')
-    .option('--parent <idOrName>', 'Create under an existing task')
     .option('--note <text>', 'Add note')
     .option('-t, --tag <tags...>', 'Add tags')
     .option('-d, --due <date>', 'Set due date')
@@ -66,6 +37,41 @@ export function createTaskCommand(): Command {
         outputJson(task);
       })
     );
+}
+
+export function createTaskCommand(): Command {
+  const command = new Command('task');
+  command.description('Manage OmniFocus tasks');
+
+  command
+    .command('list')
+    .alias('ls')
+    .description('List tasks')
+    .option('-f, --flagged', 'Show only flagged tasks that are not blocked')
+    .option('-p, --project <name>', 'Filter by project')
+    .option('-t, --tag <name>', 'Filter by tag')
+    .option('--completed', 'Include completed tasks')
+    .option('-d, --dropped', 'Include dropped tasks')
+    .action(
+      withErrorHandling(async (options) => {
+        const filters: TaskFilters = {
+          includeCompleted: options.completed,
+          includeDropped: options.dropped,
+          flagged: options.flagged,
+          project: options.project,
+          tag: options.tag,
+        };
+        outputJson(await new OmniFocus().listTasks(filters));
+      })
+    );
+
+  configureTaskCreation(
+    command
+      .command('create <name>')
+      .description('Create a new task')
+      .option('-p, --project <name>', 'Assign to project')
+      .option('--parent <idOrName>', 'Create under an existing task')
+  );
 
   command
     .command('update <idOrName>')
@@ -74,33 +80,15 @@ export function createTaskCommand(): Command {
     .option('--note <text>', 'New note')
     .option('-p, --project <name>', 'Move to project (empty clears to inbox)')
     .option('--parent <idOrName>', 'Move under an existing task')
-    .addOption(
-      new Option('--before <task-id>', 'Place before a sibling').conflicts([
-        'after',
-        'project',
-        'complete',
-        'incomplete',
-        'drop',
-        'undrop',
-      ])
-    )
-    .addOption(
-      new Option('--after <task-id>', 'Place after a sibling').conflicts([
-        'before',
-        'project',
-        'complete',
-        'incomplete',
-        'drop',
-        'undrop',
-      ])
-    )
+    .option('--before <task-id>', 'Place before a sibling')
+    .option('--after <task-id>', 'Place after a sibling')
     .option('-t, --tag <tags...>', 'Replace tags')
     .option('-d, --due <date>', 'Set due date')
     .option('-D, --defer <date>', 'Set defer date')
     .option('-P, --planned <date>', 'Set planned date')
     .addOption(new Option('-f, --flag', 'Flag the task').conflicts('unflag'))
     .option('-F, --unflag', 'Unflag the task')
-    .addOption(new Option('-c, --complete', 'Mark as completed').conflicts('incomplete'))
+    .addOption(new Option('--complete', 'Mark as completed').conflicts('incomplete'))
     .option('-C, --incomplete', 'Mark as incomplete')
     .addOption(new Option('--drop', 'Mark as dropped').conflicts('undrop'))
     .option('--undrop', 'Restore a dropped task to active')
