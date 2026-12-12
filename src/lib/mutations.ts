@@ -161,7 +161,10 @@ export const taskFilters = z.strictObject({
   tag: name.optional().describe('Filter by tag ID, name, or path'),
 });
 export const projectFilters = z.strictObject({
-  includeDropped: z.boolean().optional().describe('Include dropped projects'),
+  includeDropped: z
+    .boolean()
+    .optional()
+    .describe('Include finished projects and projects in dropped folders'),
   status: projectStatus.optional().describe('Filter by status'),
   folder: name.optional().describe('Filter by folder ID or name'),
 });

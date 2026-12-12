@@ -1,7 +1,8 @@
 import type { AddressInfo } from 'node:net';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import packageJson from '../../package.json' with { type: 'json' };
-import { withErrorHandling } from '../lib/command-utils.js';
+import { parseNumber, withErrorHandling } from '../lib/command-utils.js';
+import { OmniFocusCliError } from '../lib/errors.js';
 import { outputJson } from '../lib/output.js';
 import type { AccessScope } from '../lib/scope.js';
 import { runMcpHttpServer } from '../mcp/http.js';
@@ -17,7 +18,7 @@ function log(message: string): void {
 }
 
 function parsePort(value: string): number {
-  const port = Number(value);
+  const port = parseNumber(value);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new InvalidArgumentError('Port must be an integer from 0 to 65535.');
   }
@@ -79,15 +80,19 @@ export function createMcpCommand(): Command {
             accessRequested &&
             (!options.accessTeamDomain || !options.accessAudience || options.http === undefined)
           ) {
-            throw new Error(
-              'Cloudflare Access requires --http, --access-team-domain and --access-audience together'
+            throw new OmniFocusCliError(
+              'Cloudflare Access requires --http, --access-team-domain and --access-audience together',
+              400
             );
           }
           if (
             (options.scope !== undefined || options.checkScopes) &&
             options.scopes === undefined
           ) {
-            throw new Error('--scope and --check-scopes require --scopes or OMNIFOCUS_MCP_SCOPES');
+            throw new OmniFocusCliError(
+              '--scope and --check-scopes require --scopes or OMNIFOCUS_MCP_SCOPES',
+              400
+            );
           }
           const table: ScopeTable | undefined =
             options.scopes === undefined ? undefined : loadScopeTable(options.scopes);
@@ -98,15 +103,22 @@ export function createMcpCommand(): Command {
           let scope: AccessScope | undefined;
           if (options.scope !== undefined) {
             if (accessRequested) {
-              throw new Error('--scope cannot be combined with Cloudflare Access options');
+              throw new OmniFocusCliError(
+                '--scope cannot be combined with Cloudflare Access options',
+                400
+              );
             }
             scope = table!.named(options.scope);
             if (!scope)
-              throw new Error(`--scope names no entry in the scope file: ${options.scope}`);
+              throw new OmniFocusCliError(
+                `--scope names no entry in the scope file: ${options.scope}`,
+                400
+              );
           } else if (table && !accessRequested) {
             // Without Access there is no principal to look up, and so no scope to give.
-            throw new Error(
-              '--scopes or OMNIFOCUS_MCP_SCOPES requires the Cloudflare Access options, or --scope'
+            throw new OmniFocusCliError(
+              '--scopes or OMNIFOCUS_MCP_SCOPES requires the Cloudflare Access options, or --scope',
+              400
             );
           }
           if (options.http === undefined) {

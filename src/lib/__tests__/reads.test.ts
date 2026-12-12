@@ -119,6 +119,15 @@ describe('task reads', () => {
     });
   });
 
+  it('counts project and tag names that are also object properties', async () => {
+    const { of, Project, Tag, Task } = fakeOmniFocus();
+    new Task('One', new Project('__proto__')).addTag(new Tag('constructor'));
+    expect(await of.getTaskStats()).toMatchObject({
+      tasksByProject: [{ name: '__proto__', taskCount: 2 }],
+      tasksByTag: [{ name: 'constructor', taskCount: 1 }],
+    });
+  });
+
   it('summarizes tasks', async () => {
     const { of, Project, Tag, Task } = fakeOmniFocus();
     const project = new Project('Project');
@@ -130,7 +139,7 @@ describe('task reads', () => {
       estimatedMinutes: 30,
     });
     overdue.addTag(tag);
-    new Task('Done', project).markComplete(null);
+    new Task('Done', project).markComplete(null).estimatedMinutes = 0;
     new Task('Dropped', project).drop(false, null);
     new Task('Inbox').estimatedMinutes = 10;
     expect(await of.getTaskStats()).toEqual({
@@ -139,8 +148,8 @@ describe('task reads', () => {
       completedTasks: 1,
       flaggedTasks: 1,
       overdueActiveTasks: 1,
-      avgEstimatedMinutes: 20,
-      tasksWithEstimates: 2,
+      avgEstimatedMinutes: 13,
+      tasksWithEstimates: 3,
       completionRate: 25,
       tasksByProject: [
         { name: 'Project', taskCount: 3 },
@@ -201,6 +210,20 @@ describe('project reads', () => {
     expect(names(await of.listProjects({ status: 'active' }))).toEqual(['Active', 'Orphaned']);
     expect(names(await of.listProjects({ folder: 'Area' }))).toEqual(['Active', 'Held']);
     expect(names(await of.listProjects({ folder: 'Area', status: 'done' }))).toEqual(['Done']);
+  });
+
+  it('counts dropped tasks toward project size but not remaining work or completion rate', async () => {
+    const { of, Project, Task } = fakeOmniFocus();
+    const project = new Project('Mixed');
+    new Task('Open', project);
+    new Task('Done', project).markComplete(null);
+    new Task('Dropped', project).drop(false, null);
+    expect(await of.getProject('Mixed')).toMatchObject({ taskCount: 3, remainingCount: 1 });
+    expect(await of.getProjectStats()).toMatchObject({
+      avgCompletionRate: 50,
+      avgRemainingPerProject: 1,
+      projectsWithMostRemaining: [{ name: 'Mixed', remainingCount: 1 }],
+    });
   });
 
   it('summarizes projects', async () => {

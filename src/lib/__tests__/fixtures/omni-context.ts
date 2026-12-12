@@ -9,6 +9,7 @@ const project = new Project('Seeded project', new Folder('Seeded folder'));
 const task = new Task('Seeded task', project);
 task.addTag(new Tag('Seeded tag'));
 new Task('Seeded inbox task');
+new Task('Dropped task').drop(false, null);
 database.perspectives.push({
   identifier: 'seeded-perspective',
   name: 'Seeded perspective',

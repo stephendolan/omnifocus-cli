@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.18.0
+
+- `of task list --dropped` includes dropped tasks. `of inbox add` accepts `--complete-with-last-action true` or `false`.
+- CLI syntax errors and invalid MCP startup arguments now return JSON with status 400 and `changes: none`. `-c` means `--compact` throughout the CLI. Use `--complete` to finish a task and `--completed` to include completed tasks.
+- A failed write checks the final state after all undo attempts. Retrying a completion or drop preserves the original date.
+- Project counts and completion rates exclude dropped tasks from remaining work. Task statistics count zero-minute estimates and handle project and tag names such as `constructor` correctly.
+- Date validation rejects skipped local times during daylight saving transitions and invalid calendar dates in common non-ISO formats.
+- `of perspective update-rules --file -` reads directly from stdin, including pipes from Node child processes.
+
 ## 2.17.0
 
 - `of mcp --scopes <file>` gives each caller Cloudflare Access admits the scope its entry names: the whole database, or read or read-write access to a set of folders. A caller the file does not name is refused with 403.

@@ -294,6 +294,23 @@ describe('hierarchy mutations', () => {
     expect(nested.tasks).toEqual([]);
   });
 
+  it('reports a partial write when the last undo invalidates an earlier restoration', async () => {
+    const { of, Project } = fakeOmniFocus();
+    const project = new Project('Original');
+    project.containsSingletonActions = true;
+    Object.defineProperty(project, 'sequential', {
+      get: () => false,
+      set: () => {
+        project.containsSingletonActions = false;
+      },
+    });
+    await expect(of.updateProject(idOf(project), { type: 'sequential' })).rejects.toMatchObject({
+      code: 'partial_write',
+      changes: 'partial',
+      message: expect.stringContaining('singleActionList was not restored'),
+    });
+  });
+
   it('restores both underlying type properties after a setter mutates and throws', async () => {
     const { of, Project } = fakeOmniFocus();
     const p = new Project('Original');
@@ -690,6 +707,19 @@ describe('write verification and restoration', () => {
     });
     expect(untouched.name).toBe('Untouched');
     expect(untouched.completed).toBe(false);
+  });
+
+  it('preserves completion and drop dates when retrying the same update', async () => {
+    const { of, Task } = fakeOmniFocus();
+    const original = new Date('2020-01-01T12:00:00Z');
+    const done = new Task('Done');
+    done.markComplete(original);
+    const dropped = new Task('Dropped');
+    dropped.drop(false, original);
+    await of.updateTask(idOf(done), { completed: true });
+    await of.updateTask(idOf(dropped), { dropped: true });
+    expect(done.completionDate).toEqual(original);
+    expect(dropped.dropDate).toEqual(original);
   });
 
   it('completes, reopens, drops, and restores a task', async () => {

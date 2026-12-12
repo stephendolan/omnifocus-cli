@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { Command, CommanderError } from 'commander';
+import { handleError, OmniFocusCliError } from './lib/errors.js';
 import { setOutputOptions } from './lib/output.js';
 import { createTaskCommand } from './commands/task.js';
 import { createProjectCommand } from './commands/project.js';
@@ -19,13 +20,7 @@ program
   .description('A command-line interface for OmniFocus on macOS')
   .version(__VERSION__)
   .option('-c, --compact', 'Minified JSON output (single line)')
-  .exitOverride()
-  .hook('preAction', (thisCommand) => {
-    const options = thisCommand.opts();
-    setOutputOptions({
-      compact: options.compact,
-    });
-  });
+  .on('option:compact', () => setOutputOptions({ compact: true }));
 
 program.addCommand(createTaskCommand());
 program.addCommand(createProjectCommand());
@@ -37,10 +32,17 @@ program.addCommand(createFolderCommand());
 program.addCommand(createMcpCommand());
 program.addCommand(createDoctorCommand());
 
-program.parseAsync().catch((err) => {
-  // Set exitCode instead of calling process.exit() so any queued stdout
-  // writes finish before the process terminates. See errors.ts for details.
-  // CommanderError covers --help, --version, and parse errors; commander has
-  // already written the relevant output, so just propagate the exit code.
-  process.exitCode = err instanceof CommanderError ? err.exitCode : 1;
+// Commands attached with addCommand do not inherit exit or output settings.
+function configureCommand(command: Command): void {
+  command.exitOverride().configureOutput({ outputError: () => {} });
+  command.commands.forEach(configureCommand);
+}
+
+configureCommand(program);
+program.parseAsync().catch((error: unknown) => {
+  if (!(error instanceof CommanderError)) return handleError(error);
+  if (error.exitCode === 0) return;
+  const detail =
+    error.code === 'commander.help' ? 'Missing command' : error.message.replace(/^error: /, '');
+  handleError(new OmniFocusCliError(detail, 400));
 });

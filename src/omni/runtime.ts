@@ -477,16 +477,27 @@ export function serializeTask(task: Task) {
     defer: isoDate(task.deferDate),
     due: isoDate(task.dueDate),
     planned: isoDate(task.plannedDate),
-    estimatedMinutes: task.estimatedMinutes || null,
+    estimatedMinutes: task.estimatedMinutes,
     completionDate: isoDate(task.completionDate),
     added: isoDate(task.added),
     modified: isoDate(task.modified),
   };
 }
 
+export function projectTaskCounts(project: Project) {
+  const tasks = project.flattenedTasks;
+  let remainingCount = 0;
+  let completedCount = 0;
+  for (const task of tasks) {
+    if (task.completed) completedCount++;
+    else if (task.effectiveActive) remainingCount++;
+  }
+  return { taskCount: tasks.length, remainingCount, completedCount };
+}
+
 export function serializeProject(project: Project) {
   const parentFolder = project.parentFolder;
-  const allTasks = project.flattenedTasks;
+  const { taskCount, remainingCount } = projectTaskCounts(project);
   return {
     id: project.id.primaryKey,
     name: project.name,
@@ -498,8 +509,8 @@ export function serializeProject(project: Project) {
     singleActionList: Boolean(project.containsSingletonActions),
     completedByChildren: project.completedByChildren,
     folderId: parentFolder ? parentFolder.id.primaryKey : null,
-    taskCount: allTasks.length,
-    remainingCount: allTasks.filter((task) => !task.completed).length,
+    taskCount,
+    remainingCount,
     tags: project.tags.map((tag) => tag.name),
   };
 }
@@ -581,9 +592,18 @@ export function commit(writes: ReversibleWrite[], lifecycle: CheckedWrite[]): vo
     }
   } catch (error) {
     const failures: string[] = [];
+    const undone: ReversibleWrite[] = [];
     for (const write of applied.reverse()) {
       try {
         write.undo();
+        undone.push(write);
+      } catch (undoError) {
+        failures.push(`${write.field}: ${messageOf(undoError)}`);
+      }
+    }
+    // Restoring one property can change another, so check the final state.
+    for (const write of undone) {
+      try {
         if (!write.undone()) failures.push(`${write.field} was not restored`);
       } catch (undoError) {
         failures.push(`${write.field}: ${messageOf(undoError)}`);
@@ -855,6 +875,7 @@ export function taskCompletionWrite(task: Task, completed: boolean): CheckedWrit
   return {
     field: 'completed',
     apply() {
+      if (task.completed === completed) return;
       if (completed) task.markComplete(null);
       else task.markIncomplete();
     },
@@ -868,8 +889,9 @@ export function taskDropWrite(task: Task, dropped: boolean): CheckedWrite {
   return {
     field: 'dropped',
     apply() {
+      if (Boolean(task.dropDate) === dropped) return;
       if (dropped) task.drop(false, null);
-      else if (task.dropDate) task.active = true;
+      else task.active = true;
     },
     verify() {
       return Boolean(task.dropDate) === dropped;
@@ -1613,12 +1635,18 @@ export function getTaskStats(_args: null, u: Universe) {
   const now = new Date();
   const activeTasks = allTasks.filter((task) => !task.completed && task.effectiveActive);
   const completedTasks = allTasks.filter((task) => task.completed);
-  const withEstimates = allTasks.filter((task) => (task.estimatedMinutes ?? 0) > 0);
-  const totalEstimated = withEstimates.reduce((sum, task) => sum + (task.estimatedMinutes ?? 0), 0);
+  let tasksWithEstimates = 0;
+  let totalEstimated = 0;
+  for (const task of allTasks) {
+    const minutes = task.estimatedMinutes;
+    if (minutes === null) continue;
+    tasksWithEstimates++;
+    totalEstimated += minutes;
+  }
   const counted = allTasks.filter((task) => task.effectiveActive || task.completed);
 
-  const projectCounts: Record<string, number> = {};
-  const tagCounts: Record<string, number> = {};
+  const projectCounts: Record<string, number> = Object.create(null);
+  const tagCounts: Record<string, number> = Object.create(null);
   for (const task of counted) {
     const projectName = task.containingProject ? task.containingProject.name : 'Inbox';
     projectCounts[projectName] = (projectCounts[projectName] || 0) + 1;
@@ -1636,10 +1664,10 @@ export function getTaskStats(_args: null, u: Universe) {
     completedTasks: completedTasks.length,
     flaggedTasks: activeTasks.filter((task) => task.flagged).length,
     overdueActiveTasks: activeTasks.filter((task) => task.dueDate && task.dueDate < now).length,
-    avgEstimatedMinutes: withEstimates.length
-      ? Math.round(totalEstimated / withEstimates.length)
+    avgEstimatedMinutes: tasksWithEstimates
+      ? Math.round(totalEstimated / tasksWithEstimates)
       : null,
-    tasksWithEstimates: withEstimates.length,
+    tasksWithEstimates,
     completionRate: counted.length ? Math.round((completedTasks.length / counted.length) * 100) : 0,
     tasksByProject: ranked(projectCounts),
     tasksByTag: ranked(tagCounts),
@@ -1649,19 +1677,15 @@ export function getTaskStats(_args: null, u: Universe) {
 export function getProjectStats(_args: null, u: Universe) {
   const allProjects = u.projects();
   const remaining = allProjects.filter(projectIsRemaining);
-  const sized = remaining.map((project) => {
-    const tasks = project.flattenedTasks;
-    return {
-      name: project.name,
-      taskCount: tasks.length,
-      remainingCount: tasks.filter((task) => !task.completed).length,
-    };
-  });
+  const sized = remaining.map((project) => ({ name: project.name, ...projectTaskCounts(project) }));
   const totalTasks = sized.reduce((sum, project) => sum + project.taskCount, 0);
   const totalRemaining = sized.reduce((sum, project) => sum + project.remainingCount, 0);
   const completionRates = sized
-    .filter((project) => project.taskCount > 0)
-    .map((project) => ((project.taskCount - project.remainingCount) / project.taskCount) * 100);
+    .filter(({ completedCount, remainingCount }) => completedCount + remainingCount > 0)
+    .map(
+      ({ completedCount, remainingCount }) =>
+        (completedCount / (completedCount + remainingCount)) * 100
+    );
 
   return {
     totalProjects: allProjects.length,
