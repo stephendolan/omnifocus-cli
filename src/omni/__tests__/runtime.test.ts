@@ -125,15 +125,20 @@ describe('What the runtime can reach', () => {
 
   // A static lookup such as Folder.byIdentifier reaches any object in the
   // database, so a new one is a new way past the universe and is reviewed as one.
-  it('looks up no database object by a static method, which the compiler cannot hide', () => {
-    for (const text of [code(source), code(universeSource)]) {
+  it('confines direct task lookups to the whole database', () => {
+    const universe = code(universeSource);
+    const whole = functionText(universe, 'wholeUniverse');
+    const direct = [...universe.matchAll(/[\w.]*byIdentifier\b/g)];
+    expect(direct.map((match) => match[0])).toEqual(['Task.byIdentifier']);
+    expect(direct[0].index).toBeGreaterThan(whole.start);
+    expect(direct[0].index).toBeLessThan(whole.end);
+    for (const text of [code(source), universe.replace('Task.byIdentifier', '')]) {
       for (const match of text.matchAll(/\b(?:Task|Project|Folder|Tag)\.(\w+)/g)) {
         expect(['ChildInsertionLocation', 'Status']).toContain(match[1]);
       }
     }
     const lookups = [...code(source).matchAll(/[\w.]*byIdentifier\b/g)].map((match) => match[0]);
     expect(new Set(lookups)).toEqual(new Set(['Perspective.Custom.byIdentifier']));
-    expect(universeSource).not.toContain('byIdentifier');
   });
 
   it('opens the Inbox to a new task without a destination, in createTask alone', () => {

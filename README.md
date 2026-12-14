@@ -248,6 +248,25 @@ of mcp --http                       # Streamable HTTP at http://127.0.0.1:3939/m
 of mcp --http 4000                  # Same, on another port
 ```
 
+For repeated calls, keep one initialized MCP client and its HTTP connection
+open. Send each JSON-RPC message in its own POST. A fresh connection through
+an HTTPS proxy can cost more than the tool itself. Measure fresh and reused
+connections separately, using `search_tools` as a control that stays inside
+the listener. Compare the control with real calls during the same interval
+because OmniFocus execution time varies.
+
+Whole-database HTTP responses include `Server-Timing` durations in milliseconds.
+`total` runs from request headers to response headers. It includes origin
+authentication and authorization (`access`), script composition through result
+decoding (`bridge`), and the remaining request handling (`mcp`). When OmniFocus
+returns a timed result, `omni` measures the operation inside the app, including
+opening its scope and verifying writes. It is part of `bridge`. The difference
+includes process startup, preflight, Apple event delivery, queuing and
+serialization. When one POST runs multiple bridge calls, their execution can
+overlap. Only `access` and `total` are reported for that request.
+The listener cannot measure the proxy, Cloudflare edge or tunnel.
+Use client timings for those costs.
+
 The initialize response advertises an original purple checkmark icon as embedded
 128×128 and 64×64 PNG data URIs in `serverInfo.icons`, for both stdio and HTTP.
 Set `OMNIFOCUS_MCP_ICON_PNG` to a readable PNG path to use your own icon. The image

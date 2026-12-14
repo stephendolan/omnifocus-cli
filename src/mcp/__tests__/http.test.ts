@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { fakeOmniFocus } from '../../lib/__tests__/fixtures/fake-omnifocus.js';
 import { runMcpHttpServer } from '../http.js';
 
 const MCP_HEADERS = {
@@ -27,7 +28,7 @@ function send(
   body?: unknown,
   host = `127.0.0.1:${port}`
 ) {
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+  return new Promise<{ status: number; body: string; timing?: string }>((resolve, reject) => {
     const req = request(
       { host: '127.0.0.1', port, method, path, headers: { ...MCP_HEADERS, Host: host } },
       (res) => {
@@ -36,7 +37,13 @@ function send(
         res.on('data', (chunk: string) => {
           data += chunk;
         });
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            body: data,
+            timing: res.headers['server-timing']?.toString(),
+          })
+        );
       }
     );
     req.on('error', reject);
@@ -57,6 +64,68 @@ function stall(port: number) {
   req.flushHeaders();
   return req;
 }
+
+describe('HTTP server timing', () => {
+  it('reports only request totals when a batch mixes a successful read and a bridge failure', async () => {
+    const { of, execute } = fakeOmniFocus();
+    execute.mockResolvedValueOnce(JSON.stringify({ ok: true, value: 3, omniMs: 1 }));
+    execute.mockResolvedValueOnce('invalid bridge response');
+    const server = await runMcpHttpServer(0, [], { omniFocus: of });
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const count = (id: number) =>
+        rpc(id, 'tools/call', { name: 'get_inbox_count', arguments: {} });
+      const response = await send(port, 'POST', '/mcp', [count(1), count(2)]);
+      const replies = JSON.parse(response.body);
+      expect(replies).toHaveLength(2);
+      const values = replies.map(({ result }: { result: { content: { text: string }[] } }) =>
+        JSON.parse(result.content[0].text)
+      );
+      expect(values).toContainEqual({ count: 3 });
+      expect(values).toContainEqual({ error: expect.objectContaining({ code: 'bridge_error' }) });
+      expect(response.timing).toMatch(/^access;dur=0\.00, total;dur=[\d.]+$/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('separates concurrent tool and control requests and preserves partial write errors', async () => {
+    const { of, Task } = fakeOmniFocus();
+    const task = new Task('Private task');
+    Object.assign(task, { markComplete: () => {} });
+    const server = await runMcpHttpServer(0, [], { omniFocus: of });
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const call = (id: number, name: string, args: object) =>
+        send(port, 'POST', '/mcp', rpc(id, 'tools/call', { name, arguments: args }));
+      const idOrName = task.id.primaryKey;
+      const [read, control] = await Promise.all([
+        call(1, 'get_task', { idOrName }),
+        call(2, 'search_tools', { query: 'get_task' }),
+      ]);
+      expect(JSON.parse(read.body).result.isError).not.toBe(true);
+      expect(control.timing).toMatch(/^access;dur=0.00, mcp;dur=[\d.]+, total;dur=[\d.]+$/);
+      const failed = await call(3, 'update_task', { idOrName, flagged: true, completed: true });
+      const result = JSON.parse(failed.body).result;
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).error).toMatchObject({
+        code: 'partial_write',
+        changes: 'partial',
+      });
+      expect(task.flagged).toBe(true);
+      for (const response of [read, failed]) {
+        expect(response.timing).toMatch(
+          /^access;dur=0.00, mcp;dur=[\d.]+, bridge;dur=[\d.]+, omni;dur=[\d.]+, total;dur=[\d.]+$/
+        );
+        expect(response.body).not.toContain('omniMs');
+      }
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
 
 describe('MCP icon override', () => {
   const png = Buffer.from(

@@ -121,6 +121,8 @@ export type Scope = { whole: true } | { name: string; folders: string[] };
 export interface Universe {
   /** Every task, each project's root task included. */
   tasks(): Task[];
+  /** An exact ID hit, or all visible tasks to search by ID and name. */
+  taskCandidates(reference: string): Task[];
   projects(): Project[];
   folders(): Folder[];
   /** The folders a folder listing starts from. */
@@ -165,11 +167,13 @@ export function invoke<A, R>(
   scope: Scope,
   deadline: number
 ): string {
+  const started = Date.now();
   try {
-    if (Date.now() > deadline) {
+    if (started > deadline) {
       fail('expired', 'The request expired before OmniFocus ran it; nothing was changed');
     }
-    return JSON.stringify({ ok: true, value: operation(args, open(scope)) });
+    const value = operation(args, open(scope));
+    return JSON.stringify({ ok: true, value, omniMs: Date.now() - started });
   } catch (error) {
     const thrown = (error ?? {}) as {
       code?: unknown;
@@ -183,7 +187,7 @@ export function invoke<A, R>(
       message: String(thrown.message ?? error),
     };
     if (typeof thrown.changes === 'string') failure.changes = thrown.changes;
-    return JSON.stringify({ ok: false, error: failure });
+    return JSON.stringify({ ok: false, error: failure, omniMs: Date.now() - started });
   }
 }
 
@@ -301,7 +305,7 @@ export function resolveProject(u: Universe, reference: string, forOrdering = fal
 
 export function resolveTask(u: Universe, reference: string): Task {
   return resolveUnique(
-    u.tasks(),
+    u.taskCandidates(reference),
     reference,
     'Task',
     (task) => {
@@ -919,7 +923,7 @@ export function applyTaskChanges(u: Universe, task: Task, changes: TaskChanges):
   const anchorId = changes.before ?? changes.after;
   let anchor: Task | undefined;
   if (anchorId !== undefined) {
-    anchor = u.tasks().find((candidate) => candidate.id.primaryKey === anchorId);
+    anchor = u.taskCandidates(anchorId).find((candidate) => candidate.id.primaryKey === anchorId);
     if (!anchor) fail('not_found', `Task not found: ${anchorId}`);
     if (sameObject(anchor, task)) fail('invalid', 'Cannot order a task relative to itself');
     if (!areSiblings(anchor, task)) {

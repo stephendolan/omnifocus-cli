@@ -53,6 +53,10 @@ export function isFolderScope(scope: unknown): scope is { name: string; folders:
 export function wholeUniverse(): Universe {
   return {
     tasks: () => flattenedTasks,
+    taskCandidates(reference) {
+      const task = Task.byIdentifier(reference);
+      return task && task.id.primaryKey === reference ? [task] : flattenedTasks;
+    },
     projects: () => flattenedProjects,
     folders: () => flattenedFolders,
     topFolders: () => folders,
@@ -137,6 +141,7 @@ export function folderUniverse(scope: { name: string; folders: string[] }): Univ
 
   return {
     tasks: scopedTasks,
+    taskCandidates: scopedTasks,
     projects: scopedProjects,
     folders: scopedFolders,
     topFolders: () => tops.slice(),
