@@ -38,8 +38,10 @@ function assertion(claims: Record<string, unknown>) {
     .sign(keys.privateKey);
 }
 
+type Reply = { status: number; body: Record<string, any>; timing?: string };
+
 function post(port: number, body: object, jwt?: string) {
-  return new Promise<{ status: number; body: Record<string, any> }>((resolve, reject) => {
+  return new Promise<Reply>((resolve, reject) => {
     const req = request(
       {
         host: '127.0.0.1',
@@ -58,7 +60,13 @@ function post(port: number, body: object, jwt?: string) {
         res.on('data', (chunk) => {
           data += chunk;
         });
-        res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(data) }));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode!,
+            body: JSON.parse(data),
+            timing: res.headers['server-timing']?.toString(),
+          })
+        );
       }
     );
     req.on('error', reject);
@@ -121,6 +129,15 @@ describe('scoped access through Cloudflare Access', () => {
       [...SCOPED_READ_TOOLS, ...SCOPED_WRITE_TOOLS].sort()
     );
     expect(await toolsFor(port, { common_name: READER })).toEqual(SCOPED_READ_TOOLS);
+  });
+
+  it('reports listener timings only to an authorized whole-database caller', async () => {
+    const port = await listen();
+    const full = await post(port, listTools, await assertion({ common_name: FULL }));
+    expect(full.timing).toMatch(/^access;dur=[\d.]+, mcp;dur=[\d.]+, total;dur=[\d.]+$/);
+    const scoped = await post(port, listTools, await assertion({ common_name: READER }));
+    expect(scoped.timing).toBeUndefined();
+    expect((await post(port, listTools)).timing).toBeUndefined();
   });
 
   it('maps a person by email, in any case', async () => {

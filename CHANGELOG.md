@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.19.0
+
+- Whole-database task reads, updates and reorder operations resolve exact task IDs without scanning every task. Name matching and folder scopes keep their existing rules.
+- HTTP responses for whole-database callers include a `Server-Timing` header with listener, bridge and OmniFocus durations. Tool JSON is unchanged.
+
 ## 2.18.0
 
 - `of task list --dropped` includes dropped tasks. `of inbox add` accepts `--complete-with-last-action true` or `false`.

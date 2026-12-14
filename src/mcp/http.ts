@@ -1,10 +1,48 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  ServerResponse,
+  type OutgoingHttpHeaders,
+  type OutgoingHttpHeader,
+} from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { BridgeTiming } from '../lib/bridge.js';
 import { createExecutionGate } from '../lib/execution-gate.js';
+import { OmniFocus } from '../lib/omnifocus.js';
+import { isFolderScope } from '../lib/scope.js';
 import { createAccessVerifier, type AccessConfig } from './access.js';
 import { createMcpServer, type McpServerOptions } from './server.js';
 import { loadMcpIcons } from './icons.js';
 import { createAuthorizer, type ScopeTable } from './scopes.js';
+
+type ResponseHeaders = OutgoingHttpHeaders | OutgoingHttpHeader[];
+
+// The SDK writes the headers after it has serialized the response.
+class McpResponse extends ServerResponse {
+  timing?: { started: number; access: number; calls: BridgeTiming[] };
+
+  override writeHead(
+    status: number,
+    message?: string | ResponseHeaders,
+    headers?: ResponseHeaders
+  ): this {
+    if (this.timing && !this.headersSent) {
+      const { started, access, calls } = this.timing;
+      const total = performance.now() - started;
+      // Bridge calls in a batch can overlap, so only request-wide durations are meaningful.
+      const { bridge, omni } = calls[0] ?? {};
+      const breakdown =
+        calls.length > 1 ? {} : { mcp: Math.max(0, total - access - (bridge ?? 0)), bridge, omni };
+      const values = Object.entries({ access, ...breakdown, total }).flatMap(([name, ms]) =>
+        ms === undefined ? [] : [`${name};dur=${ms.toFixed(2)}`]
+      );
+      this.setHeader('Server-Timing', values.join(', '));
+    }
+    if (typeof message === 'string') return super.writeHead(status, message, headers);
+    return super.writeHead(status, message ?? headers);
+  }
+}
 
 const LOOPBACK_HOSTNAMES = ['localhost', '127.0.0.1'];
 const MAX_IN_FLIGHT_REQUESTS = 16;
@@ -79,7 +117,8 @@ export function runMcpHttpServer(
     log: options.log,
   });
 
-  const httpServer = createServer((req, res) => {
+  const httpServer = createServer({ ServerResponse: McpResponse }, (req, res) => {
+    const started = performance.now();
     const hostname = hostnameOf(req.headers.host);
     if (!hostname || !hostnames.has(hostname)) {
       sendError(res, 403, `Host not allowed: ${req.headers.host ?? '(missing)'}`);
@@ -121,7 +160,14 @@ export function runMcpHttpServer(
         }
         scope = authorization.scope;
       }
-      if (!res.destroyed) await handleMcpRequest(req, res, { ...options, icons, execute, scope });
+      if (res.destroyed) return;
+      const access = verifyAccess ? performance.now() - started : 0;
+      let omniFocus = options.omniFocus ?? new OmniFocus();
+      if (!isFolderScope(scope)) {
+        res.timing = { started, access, calls: [] };
+        omniFocus = omniFocus.withTiming(res.timing.calls);
+      }
+      await handleMcpRequest(req, res, { ...options, icons, execute, scope, omniFocus });
     }
     dispatch().catch((error: unknown) => {
       if (!res.headersSent) {

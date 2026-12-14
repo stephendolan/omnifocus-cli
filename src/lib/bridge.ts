@@ -95,13 +95,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+export interface BridgeTiming {
+  bridge?: number;
+  omni?: number;
+}
+
 /** Reads the envelope `invoke` returns, throwing the failure it reports. */
-export function decodeOmniResult<R>(output: string): R {
+export function decodeOmniResult<R>(output: string, timing?: BridgeTiming): R {
   let envelope: unknown;
   try {
     envelope = JSON.parse(output);
   } catch {
     throw new OmniFocusError('bridge_error', 'OmniFocus returned a result that is not JSON');
+  }
+  if (
+    timing &&
+    isRecord(envelope) &&
+    typeof envelope.omniMs === 'number' &&
+    Number.isFinite(envelope.omniMs) &&
+    envelope.omniMs >= 0
+  ) {
+    timing.omni = envelope.omniMs;
   }
   if (isRecord(envelope) && envelope.ok === true) return envelope.value as R;
   if (isRecord(envelope) && envelope.ok === false && isRecord(envelope.error)) {

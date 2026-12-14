@@ -1,6 +1,7 @@
 import * as omni from '../omni/runtime.js';
 import type { Scope, Universe } from '../omni/runtime.js';
 import {
+  type BridgeTiming,
   composeOmniScript,
   decodeOmniResult,
   DEFAULT_TIMEOUT_MS,
@@ -57,6 +58,14 @@ export class OmniFocus {
   private executeJXA = runOsascript;
   private scope: Scope = { whole: true };
   private writable = true;
+  private timings?: BridgeTiming[];
+
+  /** Each HTTP request records its own measurements, even when sharing a client. */
+  withTiming(timings: BridgeTiming[]): OmniFocus {
+    const view = Object.create(this) as OmniFocus;
+    view.timings = timings;
+    return view;
+  }
 
   /**
    * This client limited to a caller's scope. A full scope is this client
@@ -85,10 +94,13 @@ export class OmniFocus {
     args: A,
     timeoutMs = DEFAULT_TIMEOUT_MS
   ): Promise<R> {
+    const timing: BridgeTiming | undefined = this.timings && {};
+    if (timing) this.timings?.push(timing);
+    const started = performance.now();
     const deadline = Date.now() + timeoutMs;
     const script = wrapOmniScript(composeOmniScript(operation, args, this.scope, deadline));
     try {
-      return decodeOmniResult<R>(await this.executeJXA(script, timeoutMs));
+      return decodeOmniResult<R>(await this.executeJXA(script, timeoutMs), timing);
     } catch (error) {
       if (!(error instanceof OmniFocusError)) throw error;
       if (!writes) {
@@ -101,6 +113,8 @@ export class OmniFocus {
         );
       }
       throw error;
+    } finally {
+      if (timing) timing.bridge = performance.now() - started;
     }
   }
 

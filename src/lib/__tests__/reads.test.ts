@@ -5,6 +5,63 @@ const idOf = (object: { id: { primaryKey: string } }) => object.id.primaryKey;
 const names = (list: { name: string }[]) => list.map((item) => item.name);
 
 describe('task reads', () => {
+  it('reads, updates and reorders by ID without materializing the full task collection', async () => {
+    const { of, Task, Project, context } = fakeOmniFocus();
+    const project = new Project('Home');
+    const first = new Task('First', project);
+    const second = new Task(idOf(first), project);
+    Object.defineProperty(context, 'flattenedTasks', {
+      get() {
+        throw new Error('Unexpected database scan');
+      },
+    });
+    expect((await of.getTask(idOf(first))).name).toBe('First');
+    const saved = await of.updateTask(idOf(first), { flagged: true, after: idOf(second) });
+    expect(saved).toMatchObject({ id: idOf(first), flagged: true });
+    expect(project.task.tasks.map(idOf)).toEqual([idOf(second), idOf(first)]);
+  });
+
+  it('falls back to exact ID and name resolution on a missing or non-exact direct hit', async () => {
+    const { of, Task, Project } = fakeOmniFocus();
+    const root = new Project('Project');
+    const other = new Task('Other');
+    const task = new Task('Unique');
+    Task.byIdentifier = () => null;
+    expect((await of.getTask(idOf(root))).id).toBe(idOf(root));
+    Task.byIdentifier = () => other;
+    expect((await of.getTask(idOf(task))).id).toBe(idOf(task));
+    expect((await of.getTask('Unique')).id).toBe(idOf(task));
+    new Task('Unique').markComplete(null);
+    await expect(of.updateTask('Unique', { flagged: true })).rejects.toMatchObject({
+      code: 'ambiguous',
+      changes: 'none',
+    });
+    expect(other.flagged).toBe(false);
+    expect(task.flagged).toBe(false);
+  });
+
+  it('never consults global task IDs for scoped references, including anchors', async () => {
+    const { of, Task, Folder, Project } = fakeOmniFocus();
+    const folder = new Folder('Visible');
+    const project = new Project('Home', folder);
+    const outside = new Task('Hidden');
+    const inside = new Task('Visible', project);
+    const scoped = of.forScope({ name: 'writer', access: 'read-write', folders: [idOf(folder)] });
+    Task.byIdentifier = () => {
+      throw new Error('Global lookup outside scope');
+    };
+    expect((await scoped.getTask(idOf(inside))).id).toBe(idOf(inside));
+    await expect(scoped.getTask(idOf(outside))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(scoped.updateTask(idOf(outside), { flagged: true })).rejects.toMatchObject({
+      code: 'not_found',
+    });
+    await expect(
+      scoped.updateTask(idOf(inside), { flagged: true, before: idOf(outside) })
+    ).rejects.toMatchObject({ code: 'not_found' });
+    expect(inside.flagged).toBe(false);
+    expect(outside.flagged).toBe(false);
+  });
+
   it('serializes a task with its project, parent, tags, and dates', async () => {
     const { of, Project, Tag, Task } = fakeOmniFocus();
     const project = new Project('Project');
