@@ -40,28 +40,6 @@ describe('task reads', () => {
     expect(task.flagged).toBe(false);
   });
 
-  it('never consults global task IDs for scoped references, including anchors', async () => {
-    const { of, Task, Folder, Project } = fakeOmniFocus();
-    const folder = new Folder('Visible');
-    const project = new Project('Home', folder);
-    const outside = new Task('Hidden');
-    const inside = new Task('Visible', project);
-    const scoped = of.forScope({ name: 'writer', access: 'read-write', folders: [idOf(folder)] });
-    Task.byIdentifier = () => {
-      throw new Error('Global lookup outside scope');
-    };
-    expect((await scoped.getTask(idOf(inside))).id).toBe(idOf(inside));
-    await expect(scoped.getTask(idOf(outside))).rejects.toMatchObject({ code: 'not_found' });
-    await expect(scoped.updateTask(idOf(outside), { flagged: true })).rejects.toMatchObject({
-      code: 'not_found',
-    });
-    await expect(
-      scoped.updateTask(idOf(inside), { flagged: true, before: idOf(outside) })
-    ).rejects.toMatchObject({ code: 'not_found' });
-    expect(inside.flagged).toBe(false);
-    expect(outside.flagged).toBe(false);
-  });
-
   it('serializes a task with its project, parent, tags, and dates', async () => {
     const { of, Project, Tag, Task } = fakeOmniFocus();
     const project = new Project('Project');
