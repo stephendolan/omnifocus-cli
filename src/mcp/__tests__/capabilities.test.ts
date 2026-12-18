@@ -30,6 +30,7 @@ const excluded = [
   'delete_task',
   'create_project',
   'update_project',
+  'complete_project',
   'delete_project',
   'create_tag',
   'update_tag',
@@ -50,7 +51,7 @@ describe('capability modes', () => {
     const client = await connect();
     clients.push(client);
     const tools = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(tools.length).toBe(30);
+    expect(tools.length).toBe(31);
     expect(tools).toEqual(expect.arrayContaining(excluded));
     expect(client.getServerVersion()).toMatchObject({
       name: 'omnifocus',
@@ -236,6 +237,26 @@ describe('capability modes', () => {
     }
   });
 
+  it('completes projects by ID or unique name and returns the full updated record', async () => {
+    const { of } = fakeOmniFocus();
+    const project = await of.createProject({ name: 'Release' });
+    const client = await connect('full', of);
+    clients.push(client);
+    for (const idOrName of [project.id, project.name]) {
+      const result = await client.callTool({ name: 'complete_project', arguments: { idOrName } });
+      const updated = await of.getProject(project.id);
+      expect(updated.status).toBe('done');
+      expect(result.content).toEqual([
+        { type: 'text', text: JSON.stringify({ ...updated, completed: true }, null, 2) },
+      ]);
+      await client.callTool({
+        name: 'update_project',
+        arguments: { idOrName, completed: false },
+      });
+      expect((await of.getProject(project.id)).status).toBe('active');
+    }
+  });
+
   it('exposes project ordering and nested creation through the MCP tool schemas', async () => {
     const { of } = fakeOmniFocus();
     const anchor = await of.createProject({ name: 'Anchor' });
@@ -297,7 +318,7 @@ describe('callers limited to folders', () => {
       SCOPED_READ_TOOLS
     );
     const full = await open({ name: 'muse', access: 'full' });
-    expect((await full.client.listTools()).tools).toHaveLength(30);
+    expect((await full.client.listTools()).tools).toHaveLength(31);
   });
 
   it('searches tool text literally and never names a tool the caller lacks', async () => {

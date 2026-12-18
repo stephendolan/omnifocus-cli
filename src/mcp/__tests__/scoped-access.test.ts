@@ -124,7 +124,7 @@ describe('scoped access through Cloudflare Access', () => {
 
   it('gives each service token the tools its entry allows', async () => {
     const port = await listen();
-    expect(await toolsFor(port, { common_name: FULL })).toHaveLength(30);
+    expect(await toolsFor(port, { common_name: FULL })).toHaveLength(31);
     expect(await toolsFor(port, { common_name: WRITER })).toEqual(
       [...SCOPED_READ_TOOLS, ...SCOPED_WRITE_TOOLS].sort()
     );
@@ -142,7 +142,7 @@ describe('scoped access through Cloudflare Access', () => {
 
   it('maps a person by email, in any case', async () => {
     const port = await listen();
-    expect(await toolsFor(port, { email: 'Person@Example.COM' })).toHaveLength(21);
+    expect(await toolsFor(port, { email: 'Person@Example.COM' })).toHaveLength(22);
   });
 
   it('caps a read-write scope at the read tools on a read-only listener', async () => {

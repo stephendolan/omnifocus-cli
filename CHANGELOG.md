@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.20.0
+
+- The MCP tool `complete_project` marks a project done by ID or unique name and returns the updated project with its completion state.
+
 ## 2.19.0
 
 - Whole-database task reads, updates and reorder operations resolve exact task IDs without scanning every task. Name matching and folder scopes keep their existing rules.

@@ -156,6 +156,17 @@ export const TOOLS: ToolDefinition[] = [
     run: (of, { idOrName, ...options }) => of.updateProject(idOrName, options),
   }),
   tool({
+    name: 'complete_project',
+    description: 'Mark a project as done and return the updated project with its completion state',
+    readOnly: false,
+    scoped: true,
+    inputSchema: reference('Project ID or unique name'),
+    run: async (of, { idOrName }) => {
+      const project = await of.updateProject(idOrName, { completed: true });
+      return { ...project, completed: project.status === 'done' };
+    },
+  }),
+  tool({
     name: 'delete_project',
     description: 'Delete a project',
     readOnly: false,

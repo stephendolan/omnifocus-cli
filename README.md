@@ -283,7 +283,7 @@ tailscale serve --bg --https=8443 http://127.0.0.1:3939
 claude mcp add --transport http omnifocus https://<machine>.<tailnet>.ts.net:8443/mcp
 ```
 
-Full mode is the default (30 tools, counting `search_tools`). Use `--mode read-only` for the 17-tool read-only allowlist; direct calls to excluded tools are rejected, including `get_perspective_tasks` because it changes the front window.
+Full mode is the default (31 tools, counting `search_tools`). Use `--mode read-only` for the 17-tool read-only allowlist; direct calls to excluded tools are rejected, including `get_perspective_tasks` because it changes the front window.
 
 For an authenticated public reverse proxy, require Cloudflare Access JWT validation at the origin:
 
@@ -306,7 +306,7 @@ With Access, `--scopes <file>` (or `OMNIFOCUS_MCP_SCOPES`) gives each service to
 }
 ```
 
-A `read` or `read-write` scope reaches only its folders, the folders and projects beneath them, and those projects' tasks. Anything outside does not exist for the caller: references to it return `not_found`, exactly as a missing object does. Such a caller gets 21 tools (13 for `read`), without the Inbox readers, perspectives, or tag writes. A task it creates without a project or parent goes to the Inbox, marked with the scope's name, and it cannot read that task back. `of mcp --scopes <file> --check-scopes` validates the file and prints a summary without contacting OmniFocus; `--scope <name>` serves every request under one entry, for a local acceptance listener. A scope applies only on a listener that verifies Access, so give a scoped agent the public URL alone, never a tailnet or localhost listener. See [Scoped access](docs/mcp-operations.md#scoped-access).
+A `read` or `read-write` scope reaches only its folders, the folders and projects beneath them, and those projects' tasks. Anything outside does not exist for the caller: references to it return `not_found`, exactly as a missing object does. Such a caller gets 22 tools (13 for `read`), without the Inbox readers, perspectives, or tag writes. A task it creates without a project or parent goes to the Inbox, marked with the scope's name, and it cannot read that task back. `of mcp --scopes <file> --check-scopes` validates the file and prints a summary without contacting OmniFocus; `--scope <name>` serves every request under one entry, for a local acceptance listener. A scope applies only on a listener that verifies Access, so give a scoped agent the public URL alone, never a tailnet or localhost listener. See [Scoped access](docs/mcp-operations.md#scoped-access).
 
 See [MCP operations](docs/mcp-operations.md) for release, health checks, and separate public-listener and tunnel LaunchAgents.
 
@@ -421,6 +421,10 @@ Use `project` for the project root or the top of the Inbox.
 ordered `childTaskIds` of direct children. Child IDs include completed and
 dropped children, which can be fetched with `get_task`. `list_inbox` lists
 remaining tasks and subtasks. Inbox tasks have `projectId: null` at every depth.
+
+To finish a project, call `complete_project` with its ID or unique name in
+`idOrName`. It returns the updated project with `status: "done"` and
+`completed: true`. Use `update_project` with `completed: false` to reopen it.
 
 To reorder a project, pass either `before` or `after` to `update_project`, or
 use `of project update <idOrName> --before <anchor>` or `--after <anchor>`.

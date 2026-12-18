@@ -65,7 +65,7 @@ public listener must continue rejecting requests without credentials.
 
 ## Capability and authentication boundaries
 
-Full mode is the default (30 tools). `--mode read-only` registers 17 tools and
+Full mode is the default (31 tools). `--mode read-only` registers 17 tools and
 excludes all twelve create/update/delete tools and `get_perspective_tasks`, which
 changes the user's front window. The same allowlist filters `search_tools`.
 Excluded tools are unregistered and direct calls fail. A listener owns its mode;
@@ -152,9 +152,9 @@ the one inside. The scope's own folders are reported at the top level, with
   moving a task to the Inbox, creating or moving a project to the library root,
   creating a folder at the library root, and deleting one of the scope's own
   folders.
-- **Tools.** A read-write scope gets 21 tools and a read scope 13. Neither gets
+- **Tools.** A read-write scope gets 22 tools and a read scope 13. Neither gets
   `list_inbox`, `get_inbox_count`, the four perspective tools, `create_tag`,
-  `update_tag`, or `delete_tag`, and a read scope gets none of the eight that
+  `update_tag`, or `delete_tag`, and a read scope gets none of the nine that
   write. A read-only listener limits every scope to reads. A scoped caller's
   `search_tools` matches literal text, not a regular expression, and
   `initialize` returns instructions that describe the scope.
@@ -391,7 +391,7 @@ the signed launcher bundle does.
 
 6. Verify the fallback on localhost: the startup log line names the version,
    mode, and `scopes off`, `initialize` reports the version and
-   `serverInfo.icons`, `tools/list` has 30 tools in full mode (17 in read-only),
+   `serverInfo.icons`, `tools/list` has 31 tools in full mode (17 in read-only),
    and a real read succeeds. Then
    run the release's acceptance on scratch objects, delete them by ID, and
    confirm nothing with the scratch prefix remains.
