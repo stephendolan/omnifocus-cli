@@ -40,18 +40,13 @@ function storedNote(note: string): string {
 export const DETACHED = Symbol('detached');
 
 /** A read of a property the fake does not model throws, so no test passes on `undefined`. */
-/** Wraps a database object so reading a property the fake lacks throws, and each write is counted. */
-function strict<T extends object>(object: T, written: () => void): T {
+function strict<T extends object>(object: T): T {
   return new Proxy(object, {
     get(target, key, receiver) {
       if (typeof key === 'string' && !(key in target) && key !== 'then' && key !== 'toJSON') {
         throw new Error(`The fake ${target.constructor.name} has no property "${key}"`);
       }
       return Reflect.get(target, key, receiver);
-    },
-    set(target, key, value, receiver) {
-      written();
-      return Reflect.set(target, key, value, receiver);
     },
   });
 }
@@ -91,12 +86,6 @@ function place<Item, Parent>(
 
 export function fakeDatabase() {
   let counter = 0;
-  // Every property set on a database object, and every deletion, so a test
-  // can tell a refusal before the first write from a write that was undone.
-  let writes = 0;
-  const written = () => {
-    writes++;
-  };
   const inboxTasks: FakeTask[] = [];
   const rootSections: Section[] = [];
   const rootTags: FakeTag[] = [];
@@ -122,7 +111,7 @@ export function fakeDatabase() {
       position?: FakeTag | Location | null
     ) {
       super();
-      const self = strict(this, written);
+      const self = strict(this);
       moveTags([self], position ?? at('ending', ROOT));
       return self;
     }
@@ -200,7 +189,7 @@ export function fakeDatabase() {
       position?: FakeProject | FakeTask | Location | typeof DETACHED | null
     ) {
       super();
-      const self = strict(this, written);
+      const self = strict(this);
       if (position !== DETACHED) moveTasks([self], position ?? at('ending', ROOT));
       return self;
     }
@@ -302,7 +291,7 @@ export function fakeDatabase() {
 
     constructor(name: string, position?: FakeFolder | Location | null) {
       this.task = new FakeTask(name, DETACHED);
-      const self = strict(this, written);
+      const self = strict(this);
       this.task._project = self;
       moveSections([self], position ?? at('ending', ROOT));
       return self;
@@ -384,7 +373,7 @@ export function fakeDatabase() {
       position?: FakeFolder | Location | null
     ) {
       super();
-      const self = strict(this, written);
+      const self = strict(this);
       moveSections([self], position ?? at('ending', ROOT));
       return self;
     }
@@ -488,7 +477,6 @@ export function fakeDatabase() {
   }
 
   function deleteObject(object: FakeTask | FakeProject | FakeFolder | FakeTag) {
-    written();
     const remove = <T>(list: T[], item: T) => list.splice(list.indexOf(item), 1);
     if (object instanceof FakeTask) {
       remove(object._parent ? object._parent._children : inboxTasks, object);
@@ -597,8 +585,6 @@ export function fakeDatabase() {
 
   return {
     context,
-    /** How many writes the database has taken. */
-    writes: () => writes,
     Task: FakeTask,
     Project: FakeProject,
     Tag: FakeTag,

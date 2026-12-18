@@ -23,6 +23,7 @@ async function token(overrides: Record<string, unknown> = {}, forged = false) {
 function call(port: number, host: string, assertion?: string) {
   return new Promise<{
     status: number;
+    timing?: string;
     body: { result: { tools: Array<{ name: string }> }; error: { message: string } };
   }>((resolve, reject) => {
     const req = request(
@@ -43,7 +44,13 @@ function call(port: number, host: string, assertion?: string) {
         res.on('data', (chunk) => {
           body += chunk;
         });
-        res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(body) }));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode!,
+            body: JSON.parse(body),
+            timing: res.headers['server-timing']?.toString(),
+          })
+        );
       }
     );
     req.on('error', reject);
@@ -77,6 +84,7 @@ describe('Access authentication at the HTTP origin', () => {
     for (const host of ['localhost', '127.0.0.1', 'omnifocus.example.com']) {
       const result = await call(port, host, assertion);
       expect(result.status).toBe(200);
+      expect(result.timing).toMatch(/^access;dur=[\d.]+, mcp;dur=[\d.]+, total;dur=[\d.]+$/);
       expect(result.body.result.tools.length).toBe(31);
     }
     expect(fetchMock.mock.calls[0][0].toString()).toBe(`${issuer}/cdn-cgi/access/certs`);
@@ -96,6 +104,7 @@ describe('Access authentication at the HTTP origin', () => {
       for (const assertion of assertions) {
         const result = await call(port, host, assertion);
         expect(result.status).toBe(401);
+        expect(result.timing).toBeUndefined();
         expect(result.body.error.message).toBe('Invalid or missing Cloudflare Access assertion');
       }
     }

@@ -1,5 +1,4 @@
 import * as omni from '../omni/runtime.js';
-import type { Scope, Universe } from '../omni/runtime.js';
 import {
   type BridgeTiming,
   composeOmniScript,
@@ -9,7 +8,7 @@ import {
   wrapOmniScript,
 } from './bridge.js';
 import { consentPreflight, OMNIFOCUS_BUNDLE_ID } from './consent.js';
-import { OmniFocusCliError, OmniFocusError } from './errors.js';
+import { OmniFocusError } from './errors.js';
 import {
   folderCreate,
   folderFilters,
@@ -26,7 +25,6 @@ import {
   taskUpdate,
 } from './mutations.js';
 import { parsePerspectiveRules } from './perspective-rules.js';
-import { scriptScope, type AccessScope } from './scope.js';
 import type {
   Task,
   Project,
@@ -56,8 +54,6 @@ const PERSPECTIVE_TIMEOUT_MS = 60_000;
 
 export class OmniFocus {
   private executeJXA = runOsascript;
-  private scope: Scope = { whole: true };
-  private writable = true;
   private timings?: BridgeTiming[];
 
   /** Each HTTP request records its own measurements, even when sharing a client. */
@@ -68,29 +64,13 @@ export class OmniFocus {
   }
 
   /**
-   * This client limited to a caller's scope. A full scope is this client
-   * itself. Any other is a view of it that shares its methods and bridge, so
-   * whatever stands in for them, such as a test's spy, applies to the view
-   * too. Each script the view runs carries the scope's folders, and a read
-   * scope cannot write.
-   */
-  forScope(scope: AccessScope): OmniFocus {
-    if (scope.access === 'full') return this;
-    const view = Object.create(this) as OmniFocus;
-    view.scope = scriptScope(scope);
-    view.writable = scope.access === 'read-write';
-    return view;
-  }
-
-  /**
    * Runs one runtime function inside OmniFocus and returns its value. The
-   * script carries this client's scope, which decides what the function can
-   * reach, and the moment this call stops waiting, so a call that times out
-   * here cannot take effect later.
+   * script carries the moment this call stops waiting, so a call that times
+   * out here cannot take effect later.
    */
   private async run<A, R>(
     writes: boolean,
-    operation: (args: A, universe: Universe) => R,
+    operation: (args: A) => R,
     args: A,
     timeoutMs = DEFAULT_TIMEOUT_MS
   ): Promise<R> {
@@ -98,7 +78,7 @@ export class OmniFocus {
     if (timing) this.timings?.push(timing);
     const started = performance.now();
     const deadline = Date.now() + timeoutMs;
-    const script = wrapOmniScript(composeOmniScript(operation, args, this.scope, deadline));
+    const script = wrapOmniScript(composeOmniScript(operation, args, deadline));
     try {
       return decodeOmniResult<R>(await this.executeJXA(script, timeoutMs), timing);
     } catch (error) {
@@ -119,27 +99,14 @@ export class OmniFocus {
   }
 
   /** Runs an operation that only reads, so no failure of it changes anything. */
-  private read<R>(operation: (args: null, universe: Universe) => R): Promise<R>;
-  private read<A, R>(
-    operation: (args: A, universe: Universe) => R,
-    args: A,
-    timeoutMs?: number
-  ): Promise<R>;
-  private read<A, R>(
-    operation: (args: A, universe: Universe) => R,
-    args?: A,
-    timeoutMs?: number
-  ): Promise<R> {
+  private read<R>(operation: () => R): Promise<R>;
+  private read<A, R>(operation: (args: A) => R, args: A, timeoutMs?: number): Promise<R>;
+  private read<A, R>(operation: (args: A) => R, args?: A, timeoutMs?: number): Promise<R> {
     return this.run(false, operation, args as A, timeoutMs);
   }
 
-  /** Runs an operation that changes the database. A client that may only read refuses it here. */
-  private write<A, R>(operation: (args: A, universe: Universe) => R, args: A): Promise<R> {
-    if (!this.writable) {
-      return Promise.reject(
-        new OmniFocusCliError('This caller can read but not change OmniFocus', 403)
-      );
-    }
+  /** Runs an operation that changes the database. */
+  private write<A, R>(operation: (args: A) => R, args: A): Promise<R> {
     return this.run(true, operation, args);
   }
 

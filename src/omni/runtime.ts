@@ -3,16 +3,11 @@
  *
  * The bridge sends each function's source text through evaluateJavascript, so a
  * function can use only its parameters, other functions exported from this
- * file or from universe.ts, the Omni Automation globals (globals.ts,
- * omniautomation.d.ts), and ECMAScript built-ins. Nothing from Node, and no
- * module-level state, exists where this code runs. The file therefore has no
- * imports and no top-level statements other than exported functions and
- * types; runtime.test.ts checks both, and `tsc -p src/omni` checks it without
- * Node or Bun globals in scope.
- *
- * An operation reaches the database only through the Universe it is handed.
- * The collections are declared in universe.ts alone, so naming one here is a
- * type error.
+ * file, the Omni Automation globals (globals.ts, omniautomation.d.ts), and
+ * ECMAScript built-ins. Nothing from Node, and no module-level state, exists
+ * where this code runs. The file therefore has no imports and no top-level
+ * statements other than exported functions and types; runtime.test.ts checks
+ * both, and `tsc -p src/omni` checks it without Node or Bun globals in scope.
  */
 
 export type OmniErrorCode =
@@ -22,7 +17,6 @@ export type OmniErrorCode =
   | 'verification_failed'
   | 'partial_write'
   | 'expired'
-  | 'forbidden'
   | 'script_error';
 
 export interface OmniFailure {
@@ -107,72 +101,22 @@ export interface ReversibleWrite extends CheckedWrite {
   undone(): boolean;
 }
 
-/**
- * Which part of the database a script may reach: all of it, or the named
- * folders and everything beneath them. `name` labels what a scope captures in
- * the Inbox.
- */
-export type Scope = { whole: true } | { name: string; folders: string[] };
-
-/**
- * The database as one operation sees it. universe.ts builds it from the
- * script's scope; every accessor reads OmniFocus when it is called.
- */
-export interface Universe {
-  /** Every task, each project's root task included. */
-  tasks(): Task[];
-  /** An exact ID hit, or all visible tasks to search by ID and name. */
-  taskCandidates(reference: string): Task[];
-  projects(): Project[];
-  folders(): Folder[];
-  /** The folders a folder listing starts from. */
-  topFolders(): Folder[];
-  /** A folder's parent, or null where the universe ends above the folder. */
-  parentOf(folder: Folder): Folder | null;
-  /** Whether a folder is one the scope is defined by. */
-  isRoot(folder: Folder): boolean;
-  tags(): Tag[];
-  topTags(): Tags;
-  /** The tasks that carry a tag, or only those of them that remain. */
-  tasksTagged(tag: Tag, remainingOnly: boolean): Task[];
-  /** When a tag last changed, or null where the universe does not show it. */
-  tagModified(tag: Tag): Date | null;
-  inbox(): Inbox;
-  library(): Library;
-  /** Where a new task with no destination is created. */
-  captureEnding(): Task.ChildInsertionLocation;
-  /** The note a new task with no destination is created with. */
-  captureNote(note: string | undefined): string | undefined;
-  /** Whether a task created with no destination exists, for checking that one was removed. */
-  captureExists(id: string): boolean;
-  document(): DatabaseDocument | null;
-  /** Refuses an operation that needs the whole database. */
-  requireWhole(): void;
-}
-
 // Entry point and errors
 
 /**
  * Runs one operation and reports its value or failure as a JSON envelope.
  *
- * `open` builds the operation's universe from `scope`. `deadline` is when the
- * caller stops waiting, in epoch milliseconds. A call the caller gave up on
- * can still sit in OmniFocus's queue and run much later, so a script that
- * starts past its deadline does nothing.
+ * `deadline` is when the caller stops waiting, in epoch milliseconds. A call
+ * the caller gave up on can still sit in OmniFocus's queue and run much later,
+ * so a script that starts past its deadline does nothing.
  */
-export function invoke<A, R>(
-  operation: (args: A, universe: Universe) => R,
-  args: A,
-  open: (scope: Scope) => Universe,
-  scope: Scope,
-  deadline: number
-): string {
+export function invoke<A, R>(operation: (args: A) => R, args: A, deadline: number): string {
   const started = Date.now();
   try {
     if (started > deadline) {
       fail('expired', 'The request expired before OmniFocus ran it; nothing was changed');
     }
-    const value = operation(args, open(scope));
+    const value = operation(args);
     return JSON.stringify({ ok: true, value, omniMs: Date.now() - started });
   } catch (error) {
     const thrown = (error ?? {}) as {
@@ -264,32 +208,27 @@ export function resolveUnique<T extends { id: ObjectIdentifier; name: string }>(
   return matches[0];
 }
 
-export function resolveFolder(u: Universe, reference: string): Folder {
+export function resolveFolder(reference: string): Folder {
   return resolveUnique(
-    u.folders(),
+    flattenedFolders,
     reference,
     'Folder',
-    (folder) => {
-      const parent = u.parentOf(folder);
-      return parent ? `in ${parent.name}` : 'top level';
-    },
+    (folder) => (folder.parent ? `in ${folder.parent.name}` : 'top level'),
     (folder) => folder.effectiveActive
   );
 }
 
-export function resolveProject(u: Universe, reference: string, forOrdering = false): Project {
-  const projects = u.projects();
+export function resolveProject(reference: string, forOrdering = false): Project {
+  const projects = flattenedProjects;
   if (forOrdering) {
     const projectMatches = projects.some(
       (project) => project.id.primaryKey === reference || project.name === reference
     );
     if (
-      u
-        .folders()
-        .some(
-          (folder) =>
-            folder.id.primaryKey === reference || (!projectMatches && folder.name === reference)
-        )
+      flattenedFolders.some(
+        (folder) =>
+          folder.id.primaryKey === reference || (!projectMatches && folder.name === reference)
+      )
     ) {
       fail('invalid', 'Projects can only be ordered relative to other projects');
     }
@@ -303,9 +242,14 @@ export function resolveProject(u: Universe, reference: string, forOrdering = fal
   );
 }
 
-export function resolveTask(u: Universe, reference: string): Task {
+export function taskCandidates(reference: string): Task[] {
+  const task = Task.byIdentifier(reference);
+  return task && task.id.primaryKey === reference ? [task] : flattenedTasks;
+}
+
+export function resolveTask(reference: string): Task {
   return resolveUnique(
-    u.taskCandidates(reference),
+    taskCandidates(reference),
     reference,
     'Task',
     (task) => {
@@ -329,22 +273,19 @@ export function tagPath(tag: Tag): string {
 }
 
 /** Every tag a filter reference names: by ID, by path, or by a name several tags may share. */
-export function tagsMatching(u: Universe, reference: string): Tag[] {
-  const matches = u
-    .tags()
-    .filter(
-      (tag) =>
-        tag.id.primaryKey === reference || tag.name === reference || tagPath(tag) === reference
-    );
+export function tagsMatching(reference: string): Tag[] {
+  const matches = flattenedTags.filter(
+    (tag) => tag.id.primaryKey === reference || tag.name === reference || tagPath(tag) === reference
+  );
   if (matches.length === 0) fail('not_found', `Tag not found: ${reference}`);
   return matches;
 }
 
 /** Every folder a filter reference names: by ID, or by a name several folders may share. */
-export function foldersMatching(u: Universe, reference: string): Folder[] {
-  const matches = u
-    .folders()
-    .filter((folder) => folder.id.primaryKey === reference || folder.name === reference);
+export function foldersMatching(reference: string): Folder[] {
+  const matches = flattenedFolders.filter(
+    (folder) => folder.id.primaryKey === reference || folder.name === reference
+  );
   if (matches.length === 0) fail('not_found', `Folder not found: ${reference}`);
   return matches;
 }
@@ -353,21 +294,15 @@ export function uniqueObjects<T extends DatabaseObject>(list: T[]): T[] {
   return list.filter((item, index) => indexOfObject(list, item) === index);
 }
 
-/** Whether a list holds the object with an ID. */
-export function holdsId(list: DatabaseObject[], id: string): boolean {
-  return list.some((item) => item.id.primaryKey === id);
-}
-
-export function findTag(u: Universe, idOrName: string): Tag {
-  const all = u.tags();
-  const byId = all.find((tag) => tag.id.primaryKey === idOrName);
+export function findTag(idOrName: string): Tag {
+  const byId = flattenedTags.find((tag) => tag.id.primaryKey === idOrName);
   if (byId) return byId;
   if (idOrName.includes('/')) {
-    const atPath = all.filter((tag) => tagPath(tag) === idOrName);
+    const atPath = flattenedTags.filter((tag) => tagPath(tag) === idOrName);
     if (atPath.length > 1) fail('ambiguous', `Multiple tags found at path: ${idOrName}`);
     if (atPath.length === 1) return atPath[0];
   }
-  const named = all.filter((tag) => tag.name === idOrName);
+  const named = flattenedTags.filter((tag) => tag.name === idOrName);
   if (named.length === 0) fail('not_found', `Tag not found: ${idOrName}`);
   if (named.length > 1) {
     fail(
@@ -519,36 +454,30 @@ export function serializeProject(project: Project) {
   };
 }
 
-export function serializeFolder(
-  u: Universe,
-  folder: Folder,
-  includeDropped: boolean
-): SerializedFolder {
+export function serializeFolder(folder: Folder, includeDropped: boolean): SerializedFolder {
   const children = includeDropped
     ? folder.folders
     : folder.folders.filter((child) => child.effectiveActive);
-  const parent = u.parentOf(folder);
   return {
     id: folder.id.primaryKey,
     name: folder.name,
     status: folder.status === Folder.Status.Active ? 'active' : 'dropped',
     effectivelyActive: folder.effectiveActive,
-    parent: parent ? parent.name : null,
+    parent: folder.parent ? folder.parent.name : null,
     projectCount: folder.projects.length,
     remainingProjectCount: folder.projects.filter(projectIsRemaining).length,
     folderCount: folder.folders.length,
-    children: children.map((child) => serializeFolder(u, child, includeDropped)),
+    children: children.map((child) => serializeFolder(child, includeDropped)),
   };
 }
 
-export function serializeTag(u: Universe, tag: Tag, activeOnly: boolean) {
-  const remainingTasks = u.tasksTagged(tag, true);
-  const includedTasks = activeOnly ? remainingTasks : u.tasksTagged(tag, false);
-  const modified = u.tagModified(tag);
+export function serializeTag(tag: Tag, activeOnly: boolean) {
+  const remainingTasks = tag.remainingTasks;
+  const includedTasks = activeOnly ? remainingTasks : tag.tasks;
 
   const dates: Date[] = [];
   if (tag.added) dates.push(tag.added);
-  if (modified) dates.push(modified);
+  if (tag.modified) dates.push(tag.modified);
   for (const task of includedTasks) {
     if (task.added) dates.push(task.added);
     if (task.modified) dates.push(task.modified);
@@ -565,7 +494,7 @@ export function serializeTag(u: Universe, tag: Tag, activeOnly: boolean) {
     taskCount: includedTasks.length,
     remainingTaskCount: remainingTasks.length,
     added: isoDate(tag.added),
-    modified: isoDate(modified),
+    modified: isoDate(tag.modified),
     lastActivity: isoDate(lastActivity),
     active: tag.active,
     status: tagStatusName(tag.status),
@@ -792,12 +721,12 @@ export function tagsWrite(
 // Task placement
 
 /** The tasks that share a task's parent: a parent task's children, or the top of the inbox. */
-export function siblingTasks(u: Universe, task: Task): Task[] {
-  return Array.from(task.parent ? task.parent.tasks : u.inbox());
+export function siblingTasks(task: Task): Task[] {
+  return Array.from(task.parent ? task.parent.tasks : inbox);
 }
 
-export function nextSibling(u: Universe, task: Task): Task | null {
-  const siblings = siblingTasks(u, task);
+export function nextSibling(task: Task): Task | null {
+  const siblings = siblingTasks(task);
   const index = indexOfObject(siblings, task);
   return index === -1 ? null : (siblings[index + 1] ?? null);
 }
@@ -807,8 +736,8 @@ export function areSiblings(a: Task, b: Task): boolean {
   return a.inInbox && b.inInbox;
 }
 
-export function taskPosition(u: Universe, parent: Task | null): Task.ChildInsertionLocation {
-  return parent?.ending ?? u.inbox().ending;
+export function taskPosition(parent: Task | null): Task.ChildInsertionLocation {
+  return parent?.ending ?? inbox.ending;
 }
 
 export function hasTaskParent(task: Task, parent: Task | null): boolean {
@@ -816,42 +745,40 @@ export function hasTaskParent(task: Task, parent: Task | null): boolean {
 }
 
 export function resolveTaskParent(
-  u: Universe,
   changes: Pick<TaskChanges, 'parent' | 'project'>
 ): Task | null | undefined {
   if (changes.parent !== undefined) {
-    const parent = resolveTask(u, changes.parent);
+    const parent = resolveTask(changes.parent);
     if (isProjectRoot(parent)) {
       fail('invalid', 'Use project to place a task directly in a project');
     }
     return parent;
   }
   if (changes.project === undefined) return undefined;
-  return changes.project ? resolveProject(u, changes.project).task : null;
+  return changes.project ? resolveProject(changes.project).task : null;
 }
 
 export function taskPlacementWrite(
-  u: Universe,
   task: Task,
   destination:
     | { parent: Task | null; field: 'parent' | 'project' }
     | { anchor: Task; before: boolean }
 ): ReversibleWrite {
   const originalParent = task.parent;
-  const originalNext = nextSibling(u, task);
+  const originalNext = nextSibling(task);
   const alreadyThere = 'parent' in destination && hasTaskParent(task, destination.parent);
   function isPlaced(): boolean {
     if ('parent' in destination) return hasTaskParent(task, destination.parent);
     const { anchor, before } = destination;
     if (!areSiblings(task, anchor)) return false;
-    const siblings = siblingTasks(u, task);
+    const siblings = siblingTasks(task);
     const anchorIndex = indexOfObject(siblings, anchor);
     return (
       anchorIndex !== -1 && sameObject(siblings[anchorIndex + (before ? -1 : 1)] ?? null, task)
     );
   }
   function isRestored(): boolean {
-    return hasTaskParent(task, originalParent) && sameObject(nextSibling(u, task), originalNext);
+    return hasTaskParent(task, originalParent) && sameObject(nextSibling(task), originalNext);
   }
   return {
     field: 'parent' in destination ? destination.field : 'order',
@@ -859,7 +786,7 @@ export function taskPlacementWrite(
       if (alreadyThere) return;
       const position =
         'parent' in destination
-          ? taskPosition(u, destination.parent)
+          ? taskPosition(destination.parent)
           : destination.before
             ? destination.anchor.before
             : destination.anchor.after;
@@ -867,9 +794,7 @@ export function taskPlacementWrite(
     },
     verify: isPlaced,
     undo() {
-      if (!alreadyThere) {
-        moveTasks([task], originalNext?.before ?? taskPosition(u, originalParent));
-      }
+      if (!alreadyThere) moveTasks([task], originalNext?.before ?? taskPosition(originalParent));
     },
     undone: isRestored,
   };
@@ -903,18 +828,16 @@ export function taskDropWrite(task: Task, dropped: boolean): CheckedWrite {
   };
 }
 
-export function applyTaskChanges(u: Universe, task: Task, changes: TaskChanges): void {
+export function applyTaskChanges(task: Task, changes: TaskChanges): void {
   // Every reference resolves before the first write.
-  const requestedTags = changes.tags && uniqueObjects(changes.tags.map((tag) => findTag(u, tag)));
+  const requestedTags = changes.tags && uniqueObjects(changes.tags.map(findTag));
   if (changes.completed === true && task.repetitionRule) {
     fail(
       'invalid',
       'Repeating task completion requires occurrence-aware handling; no changes applied'
     );
   }
-  const parent = resolveTaskParent(u, changes);
-  // The Inbox is a destination as well, so only a universe that holds it can move a task there.
-  if (parent === null) u.inbox();
+  const parent = resolveTaskParent(changes);
   for (let current = parent; current; current = current.parent) {
     if (sameObject(current, task)) {
       fail('invalid', 'Cannot move a task under itself or its descendant');
@@ -923,7 +846,7 @@ export function applyTaskChanges(u: Universe, task: Task, changes: TaskChanges):
   const anchorId = changes.before ?? changes.after;
   let anchor: Task | undefined;
   if (anchorId !== undefined) {
-    anchor = u.taskCandidates(anchorId).find((candidate) => candidate.id.primaryKey === anchorId);
+    anchor = taskCandidates(anchorId).find((candidate) => candidate.id.primaryKey === anchorId);
     if (!anchor) fail('not_found', `Task not found: ${anchorId}`);
     if (sameObject(anchor, task)) fail('invalid', 'Cannot order a task relative to itself');
     if (!areSiblings(anchor, task)) {
@@ -956,14 +879,14 @@ export function applyTaskChanges(u: Universe, task: Task, changes: TaskChanges):
   }
   if (parent !== undefined) {
     writes.push(
-      taskPlacementWrite(u, task, {
+      taskPlacementWrite(task, {
         parent,
         field: changes.parent === undefined ? 'project' : 'parent',
       })
     );
   }
   if (anchor) {
-    writes.push(taskPlacementWrite(u, task, { anchor, before: changes.before !== undefined }));
+    writes.push(taskPlacementWrite(task, { anchor, before: changes.before !== undefined }));
   }
   if (requestedTags) {
     writes.push(tagsWrite(task, (tag) => task.addTag(tag, null), requestedTags));
@@ -980,28 +903,27 @@ export function applyTaskChanges(u: Universe, task: Task, changes: TaskChanges):
 
 // Project and tag placement
 
-export function sectionsIn(u: Universe, folder: Folder | null): Array<Project | Folder> {
-  return Array.from(folder ? folder.sections : u.library());
+export function sectionsIn(folder: Folder | null): Array<Project | Folder> {
+  return Array.from(folder ? folder.sections : library);
 }
 
-export function nextSection(u: Universe, project: Project): Project | Folder | null {
-  const sections = sectionsIn(u, project.parentFolder);
+export function nextSection(project: Project): Project | Folder | null {
+  const sections = sectionsIn(project.parentFolder);
   const index = indexOfObject(sections, project);
   return index === -1 ? null : (sections[index + 1] ?? null);
 }
 
 export function projectPlacementWrite(
-  u: Universe,
   project: Project,
   destination: { folder: Folder | null } | { anchor: Project; before: boolean }
 ): ReversibleWrite {
   const originalFolder = project.parentFolder;
-  const originalNext = nextSection(u, project);
+  const originalNext = nextSection(project);
   function isPlaced(): boolean {
     if ('folder' in destination) return sameObject(project.parentFolder, destination.folder);
     const { anchor, before } = destination;
     if (!sameObject(project.parentFolder, originalFolder)) return false;
-    const sections = sectionsIn(u, originalFolder);
+    const sections = sectionsIn(originalFolder);
     const anchorIndex = indexOfObject(sections, anchor);
     const neighbor = sections[anchorIndex + (before ? -1 : 1)];
     return anchorIndex !== -1 && sameObject(neighbor ?? null, project);
@@ -1009,7 +931,7 @@ export function projectPlacementWrite(
   function isRestored(): boolean {
     return (
       sameObject(project.parentFolder, originalFolder) &&
-      sameObject(nextSection(u, project), originalNext)
+      sameObject(nextSection(project), originalNext)
     );
   }
   return {
@@ -1018,7 +940,7 @@ export function projectPlacementWrite(
       if (isPlaced()) return;
       const position =
         'folder' in destination
-          ? (destination.folder?.ending ?? u.library().ending)
+          ? (destination.folder?.ending ?? library.ending)
           : destination.before
             ? destination.anchor.before
             : destination.anchor.after;
@@ -1027,30 +949,30 @@ export function projectPlacementWrite(
     verify: isPlaced,
     undo() {
       if (isRestored()) return;
-      moveSections([project], originalNext?.before ?? originalFolder?.ending ?? u.library().ending);
+      moveSections([project], originalNext?.before ?? originalFolder?.ending ?? library.ending);
     },
     undone: isRestored,
   };
 }
 
-export function tagsIn(u: Universe, parent: Tag | null): Tag[] {
-  return Array.from(parent ? parent.children : u.topTags());
+export function tagsIn(parent: Tag | null): Tag[] {
+  return Array.from(parent ? parent.children : tags);
 }
 
-export function nextTag(u: Universe, tag: Tag): Tag | null {
-  const peers = tagsIn(u, tag.parent);
+export function nextTag(tag: Tag): Tag | null {
+  const peers = tagsIn(tag.parent);
   const index = indexOfObject(peers, tag);
   return index === -1 ? null : (peers[index + 1] ?? null);
 }
 
-export function tagParentWrite(u: Universe, tag: Tag, parent: Tag | null): ReversibleWrite {
+export function tagParentWrite(tag: Tag, parent: Tag | null): ReversibleWrite {
   const originalParent = tag.parent;
-  const originalNext = nextTag(u, tag);
+  const originalNext = nextTag(tag);
   const alreadyThere = sameObject(originalParent, parent);
   return {
     field: 'parent',
     apply() {
-      if (!alreadyThere) moveTags([tag], parent ? parent.ending : u.topTags().ending);
+      if (!alreadyThere) moveTags([tag], parent ? parent.ending : tags.ending);
     },
     verify() {
       return sameObject(tag.parent, parent);
@@ -1059,33 +981,26 @@ export function tagParentWrite(u: Universe, tag: Tag, parent: Tag | null): Rever
       if (alreadyThere) return;
       moveTags(
         [tag],
-        originalNext
-          ? originalNext.before
-          : originalParent
-            ? originalParent.ending
-            : u.topTags().ending
+        originalNext ? originalNext.before : originalParent ? originalParent.ending : tags.ending
       );
     },
     undone() {
-      return sameObject(tag.parent, originalParent) && sameObject(nextTag(u, tag), originalNext);
+      return sameObject(tag.parent, originalParent) && sameObject(nextTag(tag), originalNext);
     },
   };
 }
 
-export function applyProjectChanges(u: Universe, project: Project, changes: ProjectChanges): void {
+export function applyProjectChanges(project: Project, changes: ProjectChanges): void {
   // Every reference resolves before the first write.
-  const requestedTags = changes.tags && uniqueObjects(changes.tags.map((tag) => findTag(u, tag)));
+  const requestedTags = changes.tags && uniqueObjects(changes.tags.map(findTag));
   const folder =
     changes.folder === undefined
       ? undefined
       : changes.folder
-        ? resolveFolder(u, changes.folder)
+        ? resolveFolder(changes.folder)
         : null;
-  // So is the library root, which only a universe that holds it can move a project to.
-  if (folder === null) u.library();
   const anchorReference = changes.before ?? changes.after;
-  const anchor =
-    anchorReference === undefined ? undefined : resolveProject(u, anchorReference, true);
+  const anchor = anchorReference === undefined ? undefined : resolveProject(anchorReference, true);
   if (anchor) {
     if (sameObject(project, anchor)) fail('invalid', 'Cannot order a project relative to itself');
     if (!sameObject(project.parentFolder, anchor.parentFolder)) {
@@ -1139,11 +1054,9 @@ export function applyProjectChanges(u: Universe, project: Project, changes: Proj
   if (status !== undefined) {
     writes.push(propertyWrite(project, 'status', projectStatusNamed(status), 'status'));
   }
-  if (folder !== undefined) writes.push(projectPlacementWrite(u, project, { folder }));
+  if (folder !== undefined) writes.push(projectPlacementWrite(project, { folder }));
   if (anchor) {
-    writes.push(
-      projectPlacementWrite(u, project, { anchor, before: changes.before !== undefined })
-    );
+    writes.push(projectPlacementWrite(project, { anchor, before: changes.before !== undefined }));
   }
   if (requestedTags) {
     writes.push(tagsWrite(project, (tag) => project.addTag(tag), requestedTags));
@@ -1152,17 +1065,17 @@ export function applyProjectChanges(u: Universe, project: Project, changes: Proj
   commit(writes, []);
 }
 
-export function applyTagChanges(u: Universe, tag: Tag, changes: TagChanges): void {
+export function applyTagChanges(tag: Tag, changes: TagChanges): void {
   // Every reference resolves before the first write.
   let parent: Tag | null | undefined;
   if (changes.parent !== undefined || changes.parentId !== undefined) {
     const named =
-      changes.parent === undefined ? undefined : changes.parent ? findTag(u, changes.parent) : null;
+      changes.parent === undefined ? undefined : changes.parent ? findTag(changes.parent) : null;
     const identified =
       changes.parentId === undefined
         ? undefined
         : changes.parentId
-          ? findTag(u, changes.parentId)
+          ? findTag(changes.parentId)
           : null;
     if (named !== undefined && identified !== undefined && !sameObject(named, identified)) {
       fail('invalid', 'Conflicting parent and parentId');
@@ -1180,18 +1093,15 @@ export function applyTagChanges(u: Universe, tag: Tag, changes: TagChanges): voi
   if (changes.status !== undefined) {
     writes.push(propertyWrite(tag, 'status', tagStatusNamed(changes.status), 'status'));
   }
-  if (parent !== undefined) writes.push(tagParentWrite(u, tag, parent));
+  if (parent !== undefined) writes.push(tagParentWrite(tag, parent));
 
   commit(writes, []);
 }
 
-/**
- * Runs the writes that finish a new object, deleting the object if they fail.
- * `exists` reports whether an object with an ID is still there.
- */
+/** Runs the writes that finish a new object, deleting the object if they fail. */
 export function finishCreated<T extends DatabaseObject>(
   created: T,
-  exists: (id: string) => boolean,
+  all: () => DatabaseObject[],
   kind: string,
   finish: () => void
 ): void {
@@ -1201,7 +1111,9 @@ export function finishCreated<T extends DatabaseObject>(
     try {
       const id = created.id.primaryKey;
       deleteObject(created);
-      if (exists(id)) throw new Error(`Created ${kind} still exists`);
+      if (all().some((item) => item.id.primaryKey === id)) {
+        throw new Error(`Created ${kind} still exists`);
+      }
     } catch (cleanupError) {
       fail(
         'partial_write',
@@ -1225,7 +1137,7 @@ export function deleteVerified(
   const id = object.id.primaryKey;
   const name = object.name;
   deleteObject(object);
-  if (holdsId(all(), id)) {
+  if (all().some((item) => item.id.primaryKey === id)) {
     fail('verification_failed', `${kind} still exists after deletion: ${id}`, 'unknown');
   }
   return { deleted: true, id, name };
@@ -1233,20 +1145,17 @@ export function deleteVerified(
 
 // Task operations
 
-export function listTasks(
-  args: {
-    includeCompleted?: boolean;
-    includeDropped?: boolean;
-    flagged?: boolean;
-    project?: string;
-    tag?: string;
-  },
-  u: Universe
-) {
-  const project = args.project ? resolveProject(u, args.project) : null;
-  const tagFilter = args.tag ? tagsMatching(u, args.tag) : null;
+export function listTasks(args: {
+  includeCompleted?: boolean;
+  includeDropped?: boolean;
+  flagged?: boolean;
+  project?: string;
+  tag?: string;
+}) {
+  const project = args.project ? resolveProject(args.project) : null;
+  const tagFilter = args.tag ? tagsMatching(args.tag) : null;
   const results = [];
-  for (const task of project ? project.flattenedTasks : u.tasks()) {
+  for (const task of project ? project.flattenedTasks : flattenedTasks) {
     if (!args.includeCompleted && task.completed) continue;
     if (!args.includeDropped && !task.effectiveActive) continue;
     // Next, DueSoon, and Overdue are all available; only Blocked is not.
@@ -1257,34 +1166,31 @@ export function listTasks(
   return results;
 }
 
-export function getTask(args: { idOrName: string }, u: Universe) {
-  return serializeTask(resolveTask(u, args.idOrName));
+export function getTask(args: { idOrName: string }) {
+  return serializeTask(resolveTask(args.idOrName));
 }
 
-/** Creates a task in a project or under a task, or captures it in the Inbox when it has neither. */
-export function createTask(args: TaskChanges & { name: string }, u: Universe) {
+export function createTask(args: TaskChanges & { name: string }) {
   const { parent, project, ...changes } = args;
-  const destination = resolveTaskParent(u, { parent, project }) ?? null;
-  changes.tags?.forEach((tag) => findTag(u, tag));
-  const captured = destination === null;
-  const note = captured ? u.captureNote(changes.note) : changes.note;
-  const task = new Task(changes.name, destination ? destination.ending : u.captureEnding());
+  const destination = resolveTaskParent({ parent, project }) ?? null;
+  changes.tags?.forEach(findTag);
+  const task = new Task(changes.name, taskPosition(destination));
   finishCreated(
     task,
-    (id) => (captured ? u.captureExists(id) : holdsId(u.tasks(), id)),
+    () => flattenedTasks,
     'task',
     () => {
       if (!hasTaskParent(task, destination)) {
         fail('verification_failed', 'OmniFocus did not create the task in the requested location');
       }
-      applyTaskChanges(u, task, { ...changes, note });
+      applyTaskChanges(task, changes);
     }
   );
   return serializeTask(task);
 }
 
-export function updateTask(args: { idOrName: string; changes: TaskChanges }, u: Universe) {
-  const task = resolveTask(u, args.idOrName);
+export function updateTask(args: { idOrName: string; changes: TaskChanges }) {
+  const task = resolveTask(args.idOrName);
   const placement =
     args.changes.project !== undefined ||
     args.changes.parent !== undefined ||
@@ -1301,22 +1207,22 @@ export function updateTask(args: { idOrName: string; changes: TaskChanges }, u: 
       );
     }
   }
-  applyTaskChanges(u, task, args.changes);
+  applyTaskChanges(task, args.changes);
   return serializeTask(task);
 }
 
-export function deleteTask(args: { idOrName: string }, u: Universe) {
-  const task = resolveTask(u, args.idOrName);
+export function deleteTask(args: { idOrName: string }) {
+  const task = resolveTask(args.idOrName);
   if (isProjectRoot(task)) {
     fail('invalid', `${task.name} is a project; delete it as a project, not as a task`);
   }
-  return deleteVerified(task, () => u.tasks(), 'Task');
+  return deleteVerified(task, () => flattenedTasks, 'Task');
 }
 
-export function searchTasks(args: { query: string }, u: Universe) {
+export function searchTasks(args: { query: string }) {
   const query = args.query.toLowerCase();
   const results = [];
-  for (const task of u.tasks()) {
+  for (const task of flattenedTasks) {
     if (task.completed || !task.effectiveActive) continue;
     if (
       task.name.toLowerCase().includes(query) ||
@@ -1328,20 +1234,18 @@ export function searchTasks(args: { query: string }, u: Universe) {
   return results;
 }
 
-export function listInboxTasks(_args: null, u: Universe) {
-  u.requireWhole();
+export function listInboxTasks() {
   const results: ReturnType<typeof serializeTask>[] = [];
-  u.inbox().apply((task) => {
+  inbox.apply((task) => {
     if (!task.completed && task.effectiveActive) results.push(serializeTask(task));
     return null;
   });
   return results;
 }
 
-export function countInboxTasks(_args: null, u: Universe): number {
-  u.requireWhole();
+export function countInboxTasks(): number {
   let count = 0;
-  u.inbox().apply((task) => {
+  inbox.apply((task) => {
     if (!task.completed && task.effectiveActive) count++;
     return null;
   });
@@ -1350,17 +1254,14 @@ export function countInboxTasks(_args: null, u: Universe): number {
 
 // Project operations
 
-export function listProjects(
-  args: {
-    includeDropped?: boolean;
-    status?: ProjectStatusName;
-    folder?: string;
-  },
-  u: Universe
-) {
-  const folderFilter = args.folder ? foldersMatching(u, args.folder) : null;
+export function listProjects(args: {
+  includeDropped?: boolean;
+  status?: ProjectStatusName;
+  folder?: string;
+}) {
+  const folderFilter = args.folder ? foldersMatching(args.folder) : null;
   const results = [];
-  for (const project of u.projects()) {
+  for (const project of flattenedProjects) {
     if (args.status) {
       if (projectStatusName(project.status) !== args.status) continue;
     } else if (!args.includeDropped && !projectIsRemaining(project)) {
@@ -1375,38 +1276,38 @@ export function listProjects(
   return results;
 }
 
-export function getProject(args: { idOrName: string }, u: Universe) {
-  return serializeProject(resolveProject(u, args.idOrName));
+export function getProject(args: { idOrName: string }) {
+  return serializeProject(resolveProject(args.idOrName));
 }
 
-export function createProject(args: ProjectChanges & { name: string }, u: Universe) {
-  const folder = args.folder ? resolveFolder(u, args.folder) : null;
-  args.tags?.forEach((tag) => findTag(u, tag));
-  const project = new Project(args.name, folder ?? u.library().ending);
+export function createProject(args: ProjectChanges & { name: string }) {
+  const folder = args.folder ? resolveFolder(args.folder) : null;
+  args.tags?.forEach(findTag);
+  const project = new Project(args.name, folder ?? library.ending);
   const changes = { ...args, folder: folder ? folder.id.primaryKey : args.folder };
   finishCreated(
     project,
-    (id) => holdsId(u.projects(), id),
+    () => flattenedProjects,
     'project',
-    () => applyProjectChanges(u, project, changes)
+    () => applyProjectChanges(project, changes)
   );
   return serializeProject(project);
 }
 
-export function updateProject(args: { idOrName: string; changes: ProjectChanges }, u: Universe) {
-  const project = resolveProject(u, args.idOrName);
-  applyProjectChanges(u, project, args.changes);
+export function updateProject(args: { idOrName: string; changes: ProjectChanges }) {
+  const project = resolveProject(args.idOrName);
+  applyProjectChanges(project, args.changes);
   return serializeProject(project);
 }
 
-export function deleteProject(args: { idOrName: string }, u: Universe) {
-  return deleteVerified(resolveProject(u, args.idOrName), () => u.projects(), 'Project');
+export function deleteProject(args: { idOrName: string }) {
+  return deleteVerified(resolveProject(args.idOrName), () => flattenedProjects, 'Project');
 }
 
 // Tag operations
 
-export function listTags(args: { activeOnly?: boolean; unusedDays?: number }, u: Universe) {
-  const serialized = u.tags().map((tag) => serializeTag(u, tag, Boolean(args.activeOnly)));
+export function listTags(args: { activeOnly?: boolean; unusedDays?: number }) {
+  const serialized = flattenedTags.map((tag) => serializeTag(tag, Boolean(args.activeOnly)));
   if (!args.unusedDays) return serialized;
   const cutoff = Date.now() - args.unusedDays * 24 * 60 * 60 * 1000;
   return serialized.filter(
@@ -1414,74 +1315,66 @@ export function listTags(args: { activeOnly?: boolean; unusedDays?: number }, u:
   );
 }
 
-export function getTag(args: { idOrName: string }, u: Universe) {
-  return serializeTag(u, findTag(u, args.idOrName), false);
+export function getTag(args: { idOrName: string }) {
+  return serializeTag(findTag(args.idOrName), false);
 }
 
-export function createTag(args: TagChanges & { name: string }, u: Universe) {
-  u.requireWhole();
-  const parent = args.parent ? findTag(u, args.parent) : null;
-  const tag = new Tag(args.name, parent ?? u.topTags().beginning);
+export function createTag(args: TagChanges & { name: string }) {
+  const parent = args.parent ? findTag(args.parent) : null;
+  const tag = new Tag(args.name, parent ?? tags.beginning);
   // By name, a parent called the same as the new tag would now be ambiguous.
   const changes = { ...args, parent: parent ? parent.id.primaryKey : args.parent };
   finishCreated(
     tag,
-    (id) => holdsId(u.tags(), id),
+    () => flattenedTags,
     'tag',
-    () => applyTagChanges(u, tag, changes)
+    () => applyTagChanges(tag, changes)
   );
-  return serializeTag(u, tag, false);
+  return serializeTag(tag, false);
 }
 
-export function updateTag(args: { idOrName: string; changes: TagChanges }, u: Universe) {
-  u.requireWhole();
-  const tag = findTag(u, args.idOrName);
-  applyTagChanges(u, tag, args.changes);
-  return serializeTag(u, tag, false);
+export function updateTag(args: { idOrName: string; changes: TagChanges }) {
+  const tag = findTag(args.idOrName);
+  applyTagChanges(tag, args.changes);
+  return serializeTag(tag, false);
 }
 
-export function deleteTag(args: { idOrName: string }, u: Universe) {
-  u.requireWhole();
-  return deleteVerified(findTag(u, args.idOrName), () => u.tags(), 'Tag');
+export function deleteTag(args: { idOrName: string }) {
+  return deleteVerified(findTag(args.idOrName), () => flattenedTags, 'Tag');
 }
 
 // Folder operations
 
-export function listFolders(args: { includeDropped?: boolean }, u: Universe) {
+export function listFolders(args: { includeDropped?: boolean }) {
   const includeDropped = Boolean(args.includeDropped);
-  return u
-    .topFolders()
+  return folders
     .filter((folder) => includeDropped || folder.effectiveActive)
-    .map((folder) => serializeFolder(u, folder, includeDropped));
+    .map((folder) => serializeFolder(folder, includeDropped));
 }
 
-export function getFolder(args: { idOrName: string; includeDropped?: boolean }, u: Universe) {
-  return serializeFolder(u, resolveFolder(u, args.idOrName), Boolean(args.includeDropped));
+export function getFolder(args: { idOrName: string; includeDropped?: boolean }) {
+  return serializeFolder(resolveFolder(args.idOrName), Boolean(args.includeDropped));
 }
 
-export function createFolder(args: { name: string; parent?: string }, u: Universe) {
-  const parent = args.parent === undefined ? null : resolveFolder(u, args.parent);
-  // The position comes first, so a universe without the library refuses before anything else.
-  const position = parent ? parent.ending : u.library().ending;
-  const siblings = parent ? parent.folders : u.topFolders();
+export function createFolder(args: { name: string; parent?: string }) {
+  const parent = args.parent === undefined ? null : resolveFolder(args.parent);
+  const siblings = parent ? parent.folders : folders;
   const existing = siblings.find((folder) => folder.name === args.name) ?? null;
-  const folder = existing ?? new Folder(args.name, position);
-  return { ...serializeFolder(u, folder, false), alreadyExisted: existing !== null };
+  const folder = existing ?? new Folder(args.name, parent?.ending ?? library.ending);
+  return { ...serializeFolder(folder, false), alreadyExisted: existing !== null };
 }
 
-export function deleteFolder(args: { idOrName: string }, u: Universe) {
-  const folder = resolveFolder(u, args.idOrName);
-  if (u.isRoot(folder)) fail('forbidden', 'A folder that defines this scope cannot be deleted');
+export function deleteFolder(args: { idOrName: string }) {
+  const folder = resolveFolder(args.idOrName);
   if (folder.projects.length || folder.folders.length) {
     fail('invalid', 'Folder must be empty to delete');
   }
-  return deleteVerified(folder, () => u.folders(), 'Folder');
+  return deleteVerified(folder, () => flattenedFolders, 'Folder');
 }
 
 // Perspective operations
 
-export function listPerspectives(_args: null, u: Universe) {
-  u.requireWhole();
+export function listPerspectives() {
   const results: Array<{ id: string; name: string; identifier?: string }> = [];
   for (const name of ['Inbox', 'Flagged', 'Forecast', 'Projects', 'Tags', 'Nearby', 'Review']) {
     results.push({ id: name, name });
@@ -1497,9 +1390,9 @@ export function listPerspectives(_args: null, u: Universe) {
 }
 
 /** Switches the front window to a perspective and returns the tasks it shows. */
-export function getPerspectiveTasks(args: { name: string }, u: Universe) {
-  u.requireWhole();
-  const omniDocument = u.document();
+export function getPerspectiveTasks(args: { name: string }) {
+  // The root TypeScript project sees the browser's `document` type here; see document.ts.
+  const omniDocument = document as unknown as Database['document'];
   const frontWindow = omniDocument ? omniDocument.windows[0] : undefined;
   if (!frontWindow) {
     fail('invalid', 'No OmniFocus window is open. Please open an OmniFocus window and try again.');
@@ -1557,8 +1450,7 @@ export function canonicalRules(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function getPerspectiveRules(args: { idOrName: string }, u: Universe) {
-  u.requireWhole();
+export function getPerspectiveRules(args: { idOrName: string }) {
   const perspective = findCustomPerspective(args.idOrName);
   return {
     id: perspective.identifier,
@@ -1567,11 +1459,7 @@ export function getPerspectiveRules(args: { idOrName: string }, u: Universe) {
   };
 }
 
-export function updatePerspectiveRules(
-  args: { idOrName: string; definition: PerspectiveRules },
-  u: Universe
-) {
-  u.requireWhole();
+export function updatePerspectiveRules(args: { idOrName: string; definition: PerspectiveRules }) {
   const perspective = findCustomPerspective(args.idOrName);
   const original = readPerspectiveRules(perspective);
   const definition = args.definition;
@@ -1634,8 +1522,8 @@ export function average(total: number, count: number): number {
   return count > 0 ? Math.round((total / count) * 10) / 10 : 0;
 }
 
-export function getTaskStats(_args: null, u: Universe) {
-  const allTasks = u.tasks();
+export function getTaskStats() {
+  const allTasks = flattenedTasks;
   const now = new Date();
   const activeTasks = allTasks.filter((task) => !task.completed && task.effectiveActive);
   const completedTasks = allTasks.filter((task) => task.completed);
@@ -1678,8 +1566,8 @@ export function getTaskStats(_args: null, u: Universe) {
   };
 }
 
-export function getProjectStats(_args: null, u: Universe) {
-  const allProjects = u.projects();
+export function getProjectStats() {
+  const allProjects = flattenedProjects;
   const remaining = allProjects.filter(projectIsRemaining);
   const sized = remaining.map((project) => ({ name: project.name, ...projectTaskCounts(project) }));
   const totalTasks = sized.reduce((sum, project) => sum + project.taskCount, 0);
@@ -1718,8 +1606,8 @@ export function getProjectStats(_args: null, u: Universe) {
   };
 }
 
-export function getTagStats(_args: null, u: Universe) {
-  const allTags = u.tags().map((tag) => serializeTag(u, tag, false));
+export function getTagStats() {
+  const allTags = flattenedTags.map((tag) => serializeTag(tag, false));
   const withTasks = allTags.filter((tag) => tag.taskCount > 0);
   const totalTasks = withTasks.reduce((sum, tag) => sum + tag.taskCount, 0);
   const counts = (list: typeof allTags) =>

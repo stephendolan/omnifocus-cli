@@ -255,12 +255,12 @@ connections separately, using `search_tools` as a control that stays inside
 the listener. Compare the control with real calls during the same interval
 because OmniFocus execution time varies.
 
-Whole-database HTTP responses include `Server-Timing` durations in milliseconds.
+HTTP responses after authentication include `Server-Timing` durations in milliseconds.
 `total` runs from request headers to response headers. It includes origin
-authentication and authorization (`access`), script composition through result
+authentication (`access`), script composition through result
 decoding (`bridge`), and the remaining request handling (`mcp`). When OmniFocus
 returns a timed result, `omni` measures the operation inside the app, including
-opening its scope and verifying writes. It is part of `bridge`. The difference
+write verification. It is part of `bridge`. The difference
 includes process startup, preflight, Apple event delivery, queuing and
 serialization. When one POST runs multiple bridge calls, their execution can
 overlap. Only `access` and `total` are reported for that request.
@@ -294,19 +294,6 @@ of mcp --http 3940 --allow-host omnifocus.example.com --mode full \
 ```
 
 Both Access options are required together; `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUDIENCE` provide the same configuration through environment variables. JWT validation applies on localhost too. The origin verifies the RS256 signature using the team's rotating JWKS, exact issuer, application audience, and expiry. Without Access configuration, anyone who can reach the listener can use its configured capabilities; keep that listener on a trusted tailnet.
-
-With Access, `--scopes <file>` (or `OMNIFOCUS_MCP_SCOPES`) gives each service token or signed-in person the scope its entry names, and refuses any caller the file does not name:
-
-```json
-{
-  "scopes": [
-    { "name": "primary-agent", "serviceToken": "<client-id>.access", "access": "full" },
-    { "name": "research-agent", "serviceToken": "<client-id>.access", "access": "read-write", "folders": ["<folder-id>"] }
-  ]
-}
-```
-
-A `read` or `read-write` scope reaches only its folders, the folders and projects beneath them, and those projects' tasks. Anything outside does not exist for the caller: references to it return `not_found`, exactly as a missing object does. Such a caller gets 22 tools (13 for `read`), without the Inbox readers, perspectives, or tag writes. A task it creates without a project or parent goes to the Inbox, marked with the scope's name, and it cannot read that task back. `of mcp --scopes <file> --check-scopes` validates the file and prints a summary without contacting OmniFocus; `--scope <name>` serves every request under one entry, for a local acceptance listener. A scope applies only on a listener that verifies Access, so give a scoped agent the public URL alone, never a tailnet or localhost listener. See [Scoped access](docs/mcp-operations.md#scoped-access).
 
 See [MCP operations](docs/mcp-operations.md) for release, health checks, and separate public-listener and tunnel LaunchAgents.
 
@@ -512,7 +499,6 @@ A failed read always reports `none`.
 | `bridge_error`        | 502    | `osascript` failed or returned unreadable output.                     | `unknown`            |
 | `timeout`             | 504    | OmniFocus did not answer within 30 seconds.                           | `unknown`            |
 | `expired`             | 504    | OmniFocus reached the request after its caller stopped waiting.       | `none`               |
-| `forbidden`           | 403    | MCP only: the caller's scope does not allow the request.              | `none`               |
 | `unresponsive`        | 503    | MCP only: OmniFocus has not answered since a call timed out.          | `none`               |
 | `busy`                | 503    | MCP only: 16 operations are already running.                          | `none`               |
 
