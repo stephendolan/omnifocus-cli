@@ -15,6 +15,7 @@ describe('folder creation', () => {
       status: 'active',
       effectivelyActive: true,
       parent: null,
+      parentId: null,
       projectCount: 0,
       remainingProjectCount: 0,
       folderCount: 0,
@@ -106,6 +107,7 @@ describe('folder creation', () => {
     expect(await of.createFolder('Work')).toMatchObject({
       name: 'Work',
       parent: null,
+      parentId: null,
       alreadyExisted: false,
     });
     expect(context.folders.map((folder) => folder.name)).toEqual(['Parent', 'work', 'Work']);
@@ -140,6 +142,7 @@ describe('folder creation', () => {
       status: 'active' as const,
       effectivelyActive: true,
       parent: null,
+      parentId: null,
       projectCount: 0,
       remainingProjectCount: 0,
       folderCount: 0,

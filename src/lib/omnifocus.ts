@@ -12,6 +12,7 @@ import { OmniFocusError } from './errors.js';
 import {
   folderCreate,
   folderFilters,
+  folderUpdate,
   parseArguments,
   parseMutation,
   projectCreate,
@@ -45,11 +46,12 @@ import type {
   UpdateTagOptions,
   Folder,
   FolderFilters,
+  UpdateFolderOptions,
   CreateFolderResult,
   Deleted,
 } from '../types.js';
 
-// get_perspective_tasks waits for OmniFocus to redraw the front window.
+// list_perspective_tasks waits for OmniFocus to redraw the front window.
 const PERSPECTIVE_TIMEOUT_MS = 60_000;
 
 export class OmniFocus {
@@ -254,6 +256,11 @@ export class OmniFocus {
 
   async createFolder(name: string, parent?: string): Promise<CreateFolderResult> {
     return this.write(omni.createFolder, parseArguments(folderCreate, { name, parent }));
+  }
+
+  async updateFolder(idOrName: string, options: UpdateFolderOptions): Promise<Folder> {
+    const changes = parseMutation(folderUpdate, options, true);
+    return this.write(omni.updateFolder, { idOrName, changes });
   }
 
   async deleteFolder(idOrName: string): Promise<Deleted> {

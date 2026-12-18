@@ -65,8 +65,8 @@ public listener must continue rejecting requests without credentials.
 
 ## Capability and authentication boundaries
 
-Full mode is the default (31 tools). `--mode read-only` registers 17 tools and
-excludes all thirteen write tools and `get_perspective_tasks`, which
+Full mode is the default (38 tools). `--mode read-only` registers 17 tools and
+excludes all twenty write tools and `list_perspective_tasks`, which
 changes the user's front window. The same allowlist filters `search_tools`.
 Excluded tools are unregistered and direct calls fail. A listener owns its mode;
 caller claims do not select a mode. Issue a credential for a separate read-only
@@ -185,7 +185,7 @@ the signed launcher bundle does.
 
 6. Verify the fallback on localhost: the startup log line names the version and
    mode, `initialize` reports the version and `serverInfo.icons`, `tools/list`
-   has 31 tools in full mode (17 in read-only), and a real read succeeds. Then
+   has 38 tools in full mode (17 in read-only), and a real read succeeds. Then
    run the release's acceptance on scratch objects, delete them by ID, and
    confirm nothing with the scratch prefix remains.
 7. Only then repeat steps 3 to 5 for the public listener
@@ -307,7 +307,7 @@ An MCP initialize or tools/list response proves transport availability. A tool
 response with HTTP 200 can still contain `result.isError: true`. Health requires
 a successful real read, such as `get_project_stats`, with valid parsed tool content.
 `get_inbox_count` traverses and serializes the inbox; it is not a cheap liveness
-probe. Avoid `get_perspective_tasks` for health because it switches the user's view.
+probe. Avoid `list_perspective_tasks` for health because it switches the user's view.
 
 Agent contexts (BB threads and shells under unapproved ancestors) must NEVER
 probe OmniFocus with `node dist/cli.js`, `osascript`, or JXA. Live reads route

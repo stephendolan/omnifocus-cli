@@ -94,6 +94,10 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
     expect((await cli('tag', 'list', '--sort', 'usage')).json).toMatchObject([
       { name: 'Seeded tag', taskCount: 1 },
     ]);
+    expect(
+      (await cli('folder', 'update', 'Seeded folder', '--name', 'Retired', '--status', 'dropped'))
+        .json
+    ).toMatchObject({ name: 'Retired', status: 'dropped' });
     expect((await cli('folder', 'list')).json).toMatchObject([
       { name: 'Seeded folder', projectCount: 1, remainingProjectCount: 1 },
     ]);
@@ -105,9 +109,8 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
       { name: 'Seeded task' },
     ]);
     expect((await cli('perspective', 'list')).json).toContainEqual({
-      id: 'Seeded perspective',
+      id: 'seeded-perspective',
       name: 'Seeded perspective',
-      identifier: 'seeded-perspective',
     });
   });
 
@@ -303,7 +306,10 @@ describe('built CLI against a fake database (mock executable, no Apple events)',
       ],
       [
         ['task', 'update', 'Seeded project', '--complete'],
-        { code: 'invalid', detail: 'Seeded project is a project; complete or drop it' },
+        {
+          code: 'invalid',
+          detail: 'Seeded project is a project; use the corresponding project action',
+        },
       ],
     ] as const) {
       const result = await cli(...args);

@@ -248,6 +248,7 @@ export function fakeDatabase() {
       return this.dropDate ? FakeTask.Status.Dropped : FakeTask.Status.Available;
     }
     markComplete(date: Date | null) {
+      this.dropDate = null;
       this.completed = true;
       this.completionDate = date ?? new Date();
       return this;
@@ -257,6 +258,7 @@ export function fakeDatabase() {
       this.completionDate = null;
     }
     drop(_allOccurrences: boolean, date: Date | null) {
+      this.markIncomplete();
       this.dropDate = date ?? new Date();
     }
     get beginning() {

@@ -142,7 +142,7 @@ describe('hierarchy mutations', () => {
     expect(error.message).toContain(idOf(first));
     expect(error.message).toContain(idOf(second));
     await of.updateProject(idOf(moved), { before: idOf(second) });
-    expect((await of.listProjects({ includeDropped: true })).map(({ id }) => id)).toEqual([
+    expect((await of.listProjects({ includeCompleted: true })).map(({ id }) => id)).toEqual([
       idOf(first),
       idOf(moved),
       idOf(second),
@@ -212,17 +212,13 @@ describe('hierarchy mutations', () => {
     expect(await of.updateTag(child.id, { parent: null })).toMatchObject({ parent: null });
   });
 
-  it('accepts agreeing parent and parentId and rejects conflicting ones', async () => {
+  it('rejects parentId without applying the tag edit', async () => {
     const { of, Tag } = fakeOmniFocus();
-    const a = new Tag('A');
-    const b = new Tag('B');
     const child = new Tag('Child');
-    expect(await of.updateTag(idOf(child), { parent: 'A', parentId: idOf(a) })).toMatchObject({
-      parentId: idOf(a),
-    });
-    const error = await failure(of.updateTag(idOf(child), { parent: 'A', parentId: idOf(b) }));
-    expect(error).toMatchObject({ code: 'invalid', statusCode: 400 });
-    expect(child.parent).toBe(a);
+    await expect(
+      of.updateTag(idOf(child), { name: 'Wrong', parentId: null } as never)
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(child.name).toBe('Child');
   });
 
   it('orders original tasks and rejects cross-container or conflicting moves', async () => {
@@ -488,7 +484,7 @@ describe('hierarchy mutations', () => {
       expect((await of.getProject(p.id)).name).toBe('Original');
       const created = await client.callTool({
         name: 'create_project',
-        arguments: { name: 'List', singleActionList: true },
+        arguments: { name: 'List', type: 'single-action' },
       });
       expect(created.isError).not.toBe(true);
     } finally {

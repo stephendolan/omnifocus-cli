@@ -85,7 +85,7 @@ describe('Access authentication at the HTTP origin', () => {
       const result = await call(port, host, assertion);
       expect(result.status).toBe(200);
       expect(result.timing).toMatch(/^access;dur=[\d.]+, mcp;dur=[\d.]+, total;dur=[\d.]+$/);
-      expect(result.body.result.tools.length).toBe(31);
+      expect(result.body.result.tools.length).toBe(38);
     }
     expect(fetchMock.mock.calls[0][0].toString()).toBe(`${issuer}/cdn-cgi/access/certs`);
   });

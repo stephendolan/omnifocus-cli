@@ -47,6 +47,24 @@ export function createFolderCommand(): Command {
     );
 
   command
+    .command('update <idOrName>')
+    .description('Rename, move, drop or reactivate a folder')
+    .option('--name <name>', 'New folder name')
+    .option('--parent <idOrName>', 'Parent folder or empty string for library root')
+    .option('--status <status>', 'active or dropped')
+    .action(
+      withErrorHandling(async (idOrName, options) => {
+        outputJson(
+          await new OmniFocus().updateFolder(idOrName, {
+            name: options.name,
+            parent: options.parent === '' ? null : options.parent,
+            status: options.status,
+          })
+        );
+      })
+    );
+
+  command
     .command('delete <idOrName>')
     .description('Delete an empty folder')
     .action(
