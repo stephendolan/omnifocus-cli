@@ -100,6 +100,7 @@ export const SCOPED_TOOLS = {
     'search_tools',
   ],
   write: [
+    'complete_project',
     'create_folder',
     'create_project',
     'create_task',
@@ -246,6 +247,7 @@ const SWEEP: Record<string, Record<string, (f: Fixture, ref: string) => Args>> =
     after: (f, ref) => ({ idOrName: idOf(f, 'p2'), after: ref }),
     tags: (f, ref) => ({ idOrName: idOf(f, 'p2'), tags: [ref] }),
   },
+  complete_project: { idOrName: (_f, ref) => ({ idOrName: ref }) },
   delete_project: { idOrName: (_f, ref) => ({ idOrName: ref }) },
   get_tag: { idOrName: (_f, ref) => ({ idOrName: ref }) },
   get_folder: { idOrName: (_f, ref) => ({ idOrName: ref }) },
@@ -512,10 +514,10 @@ export class ProbeRun {
 
   private async preflight() {
     await this.case(
-      'preflight: full access sees every fixture object and all 30 tools',
+      'preflight: full access sees every fixture object and all 31 tools',
       async () => {
         const tools = await listTools(this.options.full);
-        check(tools.length === 30, `full access lists ${tools.length} tools`);
+        check(tools.length === 31, `full access lists ${tools.length} tools`);
         for (const key of Object.keys(this.f.ids) as Key[]) {
           if (key === 'inbox') continue;
           const tool = {

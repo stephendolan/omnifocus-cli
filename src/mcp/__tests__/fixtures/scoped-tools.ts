@@ -15,6 +15,7 @@ export const SCOPED_READ_TOOLS = [
   'search_tools',
 ];
 export const SCOPED_WRITE_TOOLS = [
+  'complete_project',
   'create_folder',
   'create_project',
   'create_task',
