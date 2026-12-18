@@ -72,7 +72,8 @@ of task delete <name|id>            # Delete task
 of project list                     # List active and on-hold projects in active folders or at the root
 of project list --folder "Work"     # Filter by folder ID or name
 of project list --status "on hold"  # Filter by status
-of project list --dropped           # Include finished projects and projects in dropped folders
+of project list --dropped           # Include dropped projects and projects in dropped folders
+of project list --completed         # Include completed projects
 of project list --status dropped    # Only dropped projects
 
 of project create "Name" [options]
@@ -182,14 +183,15 @@ of folder list --dropped            # Include dropped
 of folder view "Work"               # View folder details
 of folder create "Work"             # Create or reuse a folder at the library root
 of folder create "Later" --parent "Work"
-of folder delete "Later"            # Delete an empty folder
+of folder update "Later" --name "Future" --parent "" --status dropped
+of folder delete "Future"            # Delete an empty folder
 ```
 
 `folder create` matches exact names among direct children of the selected parent,
 including dropped folders. Omit `--parent` for the library root. Both the CLI
 option and the full-mode MCP tool `create_folder({ name, parent? })` accept a
-parent folder ID or exact unique name. The result includes the folder fields and
-`alreadyExisted`, which is true when the call reused a folder. Use `list_folders`
+parent folder ID or exact unique name. The CLI also reports
+`alreadyExisted` when returning a folder. MCP returns the same shape as `get_folder`. Use `list_folders`
 or `of folder list` to read back the tree.
 
 ### Statistics
@@ -283,7 +285,7 @@ tailscale serve --bg --https=8443 http://127.0.0.1:3939
 claude mcp add --transport http omnifocus https://<machine>.<tailnet>.ts.net:8443/mcp
 ```
 
-Full mode is the default (31 tools, counting `search_tools`). Use `--mode read-only` for the 17-tool read-only allowlist; direct calls to excluded tools are rejected, including `get_perspective_tasks` because it changes the front window.
+Full mode is the default (38 tools, counting `search_tools`). Use `--mode read-only` for the 17-tool read-only allowlist; direct calls to excluded tools are rejected, including `list_perspective_tasks` because it changes the front window.
 
 For an authenticated public reverse proxy, require Cloudflare Access JWT validation at the origin:
 
@@ -297,6 +299,39 @@ Both Access options are required together; `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCES
 
 See [MCP operations](docs/mcp-operations.md) for release, health checks, and separate public-listener and tunnel LaunchAgents.
 
+## MCP lifecycle
+
+Use an ID or unique name, for example `complete_task {"idOrName":"kXu3B-LZfFH"}`.
+Each action accepts only `idOrName`. Call `update_task` or `update_project` separately
+to edit fields or placement. Use the ID returned from an edit if the name changes.
+
+| Intent | Task | Project | Folder | Tag |
+| --- | --- | --- | --- | --- |
+| Finish | `complete_task` | `complete_project` | — | — |
+| Drop and keep history | `drop_task` | `drop_project` | `update_folder` | `update_tag` |
+| Restore to active | `reopen_task` | `reopen_project` | `update_folder` | `update_tag` |
+| Pause | — | `hold_project` | — | `update_tag` |
+| Remove | `delete_task` | `delete_project` | `delete_folder` | `delete_tag` |
+
+Create, get, edit, and lifecycle actions return the same entity fields as list
+entries. Read `status` for explicit state, including after a write. Tasks use
+`active`, `completed`, or `dropped`. Projects also support `on hold`.
+`effectivelyActive` reports OmniFocus activity separately. A reopened task can
+remain hidden under a dropped ancestor. Reopening leaves ancestors alone.
+Dropping a repeating task leaves future occurrences scheduled.
+
+`list_tasks` and `list_projects` exclude completed and dropped work by default.
+Use `includeCompleted` and `includeDropped` independently or together. The latter
+also includes work under dropped ancestors. An exact `list_projects.status`
+overrides those switches. For example, `{"status":"dropped"}` finds explicitly
+dropped projects. `search_tasks` and Inbox reads return remaining work only.
+
+Folders and tags use `status` on update. Both accept `active` or `dropped`.
+Only tags also accept `on hold`. `update_folder` can change `name` and `parent`
+together with status. Use `parent: null` for the library root. A folder cannot
+move under itself or a descendant. Dropping a folder affects visibility of its
+whole subtree. Deletion requires an empty folder.
+
 ## JSON Output
 
 Commands print JSON to stdout, including argument errors. Help and version
@@ -309,7 +344,7 @@ of task list | jq '.[] | .name'               # Task names
 of task list --flagged | jq '.[] | {name, due}'  # Specific fields
 ```
 
-## Task Schema
+## CLI task schema
 
 ```json
 {
@@ -391,8 +426,7 @@ the note as OmniFocus stored it. Names are kept as written.
 
 `update_project.folder` accepts a folder ID or unique exact name; `null` or `""`
 moves to the library root. `update_tag.parent` accepts a tag ID, unique name or
-path; `null` moves to the tag root. `parentId` is an alias; conflicting parents
-and tag cycles fail. `update_task.project` accepts a project ID or unique name;
+path. `null` moves to the tag root. Tag cycles fail. `update_task.project` accepts a project ID or unique name;
 `null` or `""` moves to the inbox. Omitted placement fields preserve location,
 and so does naming the project or inbox a task is already at the top of; a task
 nested under another task moves to the top level.
@@ -409,24 +443,16 @@ ordered `childTaskIds` of direct children. Child IDs include completed and
 dropped children, which can be fetched with `get_task`. `list_inbox` lists
 remaining tasks and subtasks. Inbox tasks have `projectId: null` at every depth.
 
-To finish a project, call `complete_project` with its ID or unique name in
-`idOrName`. It returns the updated project with `status: "done"` and
-`completed: true`. Use `update_project` with `completed: false` to reopen it.
-
 To reorder a project, pass either `before` or `after` to `update_project`, or
 use `of project update <idOrName> --before <anchor>` or `--after <anchor>`.
 The anchor must resolve by ID or exact unique name to another project in the
-same folder or at the same library root. Use a separate call for `folder`,
-`status`, or `completed` changes. A successful reorder places the project
+same folder or at the same library root. Use a separate call to change `folder`. A successful reorder places the project
 immediately beside the anchor in the sidebar, accounting for intervening
 subfolders.
 
-Project create/update accepts `type`: `parallel`, `sequential`, or `single-action`.
-`singleActionList` is a boolean alias. Existing `sequential` remains available;
-contradictory arguments fail. Converting a single-action list to sequential
-requires explicit `type: "sequential"` or `singleActionList: false`. Project
-responses include `type`, `singleActionList`, and `folderId`; task responses add
-`projectId` and `parentTaskId`, and tag responses add `parentId`.
+MCP project creation and updates take `type` as `parallel`, `sequential`, or
+`single-action`. Projects return `folderId`, tasks return `projectId` and
+`parentTaskId`, and tags and folders return `parentId`.
 
 Set **Complete with last action** with `completedByChildren: true` or
 `completedByChildren: false` in `create_task`, `update_task`, `create_project`,
@@ -437,15 +463,12 @@ and the CLI `view` commands report the current value as `completedByChildren`.
 You can set it on a task before adding children. Explicit writes on a
 single-action list or its root task return an error.
 
-Project status includes `done`, distinct from `dropped`. Project updates also
-accept `completed: true` (done) or `false` (active). Explicit status filters include
-matching projects regardless of default inactive exclusions. Existing project
-statistics retain their historical `parallelProjects` count, which includes
-single-action lists with `sequential: false`.
+The CLI uses `done` for completed projects. Project statistics include
+single-action lists with `sequential: false` in `parallelProjects`.
 
 `update_task.before` and `after` accept exact sibling task IDs and preserve task
-identity and descendants. Supply only one; ordering cannot combine with project,
-completed, or dropped changes. Anchors must share the immediate container.
+identity and descendants. Supply only one; ordering cannot combine with project or parent
+changes. Anchors must share the immediate container.
 Project-scoped `list_tasks` accepts a project ID or unique name and returns native
 outline order with filters preserving relative order.
 
@@ -453,12 +476,12 @@ CLI equivalents include `project create/update --type`, `--single-action-list`,
 `project update --folder ""`, `tag update --parent`, and `task update --before` or
 `--after`. Empty tag parent clears to root. `folder delete` and MCP `delete_folder`
 only delete empty folders and require full mode. Every delete checks that the
-object is gone and returns its `id` and `name`. Custom perspectives retain their
-existing `id` field and add stable `identifier`; `get_perspective_tasks.name` also
-accepts that identifier and switches the front window.
+object is gone and returns its `id` and `name`. Custom perspectives return
+their stable identifier as `id`. Pass it or a unique name to
+`list_perspective_tasks` in `idOrName`. This switches the front window.
 
-Repeating-task completion through `update_task` is rejected before any write: its
-occurrence-creation semantics require a separate occurrence-aware contract.
+`complete_task` rejects repeating tasks before writing because completing
+one occurrence can create another task.
 
 ## Errors
 
@@ -516,7 +539,7 @@ completion, which is why a timed-out write reports `unknown`.
 After a timeout an MCP server stops sending calls to OmniFocus for 30 seconds
 and answers `unresponsive` instead. It then admits one call at a time until
 OmniFocus answers one, which reopens it; another timeout starts another 30
-seconds. `get_perspective_tasks` waits 60 seconds rather than 30.
+seconds. `list_perspective_tasks` waits 60 seconds rather than 30.
 
 ## Troubleshooting
 

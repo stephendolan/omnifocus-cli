@@ -23,6 +23,8 @@
 
 ## Commands and MCP tools
 
+Keep the [MCP lifecycle matrix](README.md#mcp-lifecycle) current. For each new verb, check every entity. Tasks and projects change state through dedicated MCP actions. Tags and folders use `status` on update. The CLI also supports field and state changes together.
+
 Each `src/commands/*.ts` exports a `createXCommand()`; OmniFocus-backed actions run inside `withErrorHandling()` and print through `outputJson()`. `src/mcp/tools.ts` lists each tool once, with its description, zod schema, read-only flag, and the `OmniFocus` method it calls; the server registers tools from that list and `search_tools` searches it. A new or changed command option belongs in the matching tool's schema and in `README.md` too. Tools register inside `createMcpServer()` because `of mcp --http` (`src/mcp/http.ts`) builds a fresh server per request.
 
 Date options follow `due` and `defer`: the CLI parses them with `parseDateTime()`, rejecting invalid input with a 400 before OmniFocus runs, and an empty value on `update` clears the date. `parseDateTime()` also rejects a date or time that does not exist, which the date library would roll into the next month or day.
@@ -45,7 +47,7 @@ The zod schemas in `src/lib/mutations.ts` cover read filters as well as writes, 
 - CI runs on Ubuntu without `osascript`. Tests must mock the Apple Events bridge or executable; never launch real `osascript` in the test suite.
 - `of` on `PATH` is the user's installed release. Build the working tree with `bun run build`; direct `--help` and `--version` checks do not contact OmniFocus.
 - Agent contexts (including BB threads and shells under unapproved ancestors) must NEVER probe OmniFocus with `node dist/cli.js`, `osascript`, or JXA. Children inherit TCC responsibility from an ancestor; even an absolute approved Node path can be attributed to the unapproved BB daemon. Two November 2026 consent dialogs wedged all OmniFocus script access until OmniFocus was relaunched.
-- Route live reads through the existing localhost MCP listeners. Every read reaches the user's real synced database; `get_perspective_tasks` also switches their window. If a listener times out, stop live calls and leave dialogs untouched.
+- Route live reads through the existing localhost MCP listeners. Every read reaches the user's real synced database; `list_perspective_tasks` also switches their window. If a listener times out, stop live calls and leave dialogs untouched.
 - For live hierarchy acceptance, create uniquely named scratch tasks through the approved listener, record their IDs, and verify both parent and child links. Clean up by ID from leaves to root and confirm `get_task` returns `not_found` for each ID.
 - The only sanctioned direct consent check is `of doctor` without `--request-consent`. It calls the permission preflight with `askUserIfNeeded=false`, sends no Apple event, and cannot prompt. Never run `of doctor --request-consent` from an agent context.
 

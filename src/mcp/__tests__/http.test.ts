@@ -106,14 +106,14 @@ describe('HTTP server timing', () => {
       ]);
       expect(JSON.parse(read.body).result.isError).not.toBe(true);
       expect(control.timing).toMatch(/^access;dur=0.00, mcp;dur=[\d.]+, total;dur=[\d.]+$/);
-      const failed = await call(3, 'update_task', { idOrName, flagged: true, completed: true });
+      const failed = await call(3, 'complete_task', { idOrName });
       const result = JSON.parse(failed.body).result;
       expect(result.isError).toBe(true);
       expect(JSON.parse(result.content[0].text).error).toMatchObject({
         code: 'partial_write',
         changes: 'partial',
       });
-      expect(task.flagged).toBe(true);
+      expect(task.completed).toBe(false);
       for (const response of [read, failed]) {
         expect(response.timing).toMatch(
           /^access;dur=0.00, mcp;dur=[\d.]+, bridge;dur=[\d.]+, omni;dur=[\d.]+, total;dur=[\d.]+$/

@@ -104,8 +104,7 @@ describe('references to tasks, projects, and folders', () => {
       expect(await failure(of.updateTask('Renovation', changes))).toMatchObject({
         code: 'invalid',
         changes: 'none',
-        message:
-          'Renovation is a project; complete or drop it with a project update, not a task update',
+        message: 'Renovation is a project; use the corresponding project action',
       });
     }
     expect(project.status).toBe(Project.Status.Active);

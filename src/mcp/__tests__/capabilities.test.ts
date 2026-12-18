@@ -17,6 +17,26 @@ async function connect(mode: CapabilityMode = 'full', omniFocus = new OmniFocus(
   return client;
 }
 
+const readOnly = [
+  'get_folder',
+  'get_inbox_count',
+  'get_perspective_rules',
+  'get_project',
+  'get_project_stats',
+  'get_tag',
+  'get_tag_stats',
+  'get_task',
+  'get_task_stats',
+  'list_folders',
+  'list_inbox',
+  'list_perspectives',
+  'list_projects',
+  'list_tags',
+  'list_tasks',
+  'search_tasks',
+  'search_tools',
+];
+
 const excluded = [
   'create_task',
   'update_task',
@@ -31,7 +51,14 @@ const excluded = [
   'delete_tag',
   'create_folder',
   'delete_folder',
-  'get_perspective_tasks',
+  'list_perspective_tasks',
+  'complete_task',
+  'drop_task',
+  'drop_project',
+  'reopen_task',
+  'reopen_project',
+  'hold_project',
+  'update_folder',
 ];
 
 describe('capability modes', () => {
@@ -44,8 +71,8 @@ describe('capability modes', () => {
     const client = await connect();
     clients.push(client);
     const tools = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(tools.length).toBe(31);
-    expect(tools).toEqual(expect.arrayContaining(excluded));
+    expect(tools.length).toBe(38);
+    expect(tools.sort()).toEqual([...readOnly, ...excluded].sort());
     expect(client.getServerVersion()).toMatchObject({
       name: 'omnifocus',
       version: packageJson.version,
@@ -113,25 +140,7 @@ describe('capability modes', () => {
   it('enforces the read-only allowlist in listing, search, and direct calls', async () => {
     const client = await connect('read-only');
     clients.push(client);
-    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([
-      'get_folder',
-      'get_inbox_count',
-      'get_perspective_rules',
-      'get_project',
-      'get_project_stats',
-      'get_tag',
-      'get_tag_stats',
-      'get_task',
-      'get_task_stats',
-      'list_folders',
-      'list_inbox',
-      'list_perspectives',
-      'list_projects',
-      'list_tags',
-      'list_tasks',
-      'search_tasks',
-      'search_tools',
-    ]);
+    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(readOnly);
     const search = await client.callTool({
       name: 'search_tools',
       arguments: { query: 'create|update|delete|perspective' },
@@ -176,7 +185,10 @@ describe('capability modes', () => {
       arguments: { name: 'Disposable', flagged: true },
     });
     expect(result.content).toEqual([
-      { type: 'text', text: JSON.stringify({ id: 'mock-task', name: 'Disposable' }, null, 2) },
+      {
+        type: 'text',
+        text: JSON.stringify({ id: 'mock-task', name: 'Disposable', status: 'active' }, null, 2),
+      },
     ]);
     expect(create.mock.calls).toEqual([[{ name: 'Disposable', flagged: true }]]);
     create.mockRestore();
@@ -190,13 +202,16 @@ describe('capability modes', () => {
       status: 'active' as const,
       effectivelyActive: true,
       parent: null,
+      parentId: null,
       projectCount: 0,
       remainingProjectCount: 0,
       folderCount: 0,
       children: [],
-      alreadyExisted: false,
     };
-    const create = spyOn(of, 'createFolder').mockResolvedValue(folder);
+    const create = spyOn(of, 'createFolder').mockResolvedValue({
+      ...folder,
+      alreadyExisted: false,
+    });
     try {
       const client = await connect('full', of);
       clients.push(client);
@@ -230,26 +245,6 @@ describe('capability modes', () => {
     }
   });
 
-  it('completes projects by ID or unique name and returns the full updated record', async () => {
-    const { of } = fakeOmniFocus();
-    const project = await of.createProject({ name: 'Release' });
-    const client = await connect('full', of);
-    clients.push(client);
-    for (const idOrName of [project.id, project.name]) {
-      const result = await client.callTool({ name: 'complete_project', arguments: { idOrName } });
-      const updated = await of.getProject(project.id);
-      expect(updated.status).toBe('done');
-      expect(result.content).toEqual([
-        { type: 'text', text: JSON.stringify({ ...updated, completed: true }, null, 2) },
-      ]);
-      await client.callTool({
-        name: 'update_project',
-        arguments: { idOrName, completed: false },
-      });
-      expect((await of.getProject(project.id)).status).toBe('active');
-    }
-  });
-
   it('exposes project ordering and nested creation through the MCP tool schemas', async () => {
     const { of } = fakeOmniFocus();
     const anchor = await of.createProject({ name: 'Anchor' });
@@ -261,7 +256,7 @@ describe('capability modes', () => {
       client.callTool({ name, arguments: args });
 
     expect(
-      await call('update_project', { idOrName: moved.id, before: anchor.id, status: 'active' })
+      await call('update_project', { idOrName: moved.id, before: anchor.id, folder: null })
     ).toMatchObject({
       isError: true,
       content: [{ text: expect.stringContaining('Ordering cannot combine') }],

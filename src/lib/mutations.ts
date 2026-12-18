@@ -81,31 +81,33 @@ function taskPlacementConflicts(
 export const taskCreate = z
   .strictObject({ ...taskFields, name })
   .superRefine(taskPlacementConflicts);
-export const taskUpdate = z
-  .strictObject({
-    ...taskFields,
-    completed: z.boolean().optional(),
-    dropped: z.boolean().optional(),
-    before: z.string().min(1).optional(),
-    after: z.string().min(1).optional(),
-  })
-  .superRefine((value, ctx) => {
-    taskPlacementConflicts(value, ctx);
-    if (
-      (value.before !== undefined && value.after !== undefined) ||
-      ((value.before !== undefined || value.after !== undefined) &&
-        (value.project !== undefined ||
-          value.parent !== undefined ||
-          value.completed !== undefined ||
-          value.dropped !== undefined))
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message:
-          'Ordering cannot combine before/after or parent/project/completed/dropped arguments',
-      });
-    }
-  });
+const taskMutation = z.strictObject({
+  ...taskFields,
+  completed: z.boolean().optional(),
+  dropped: z.boolean().optional(),
+  before: z.string().min(1).optional(),
+  after: z.string().min(1).optional(),
+});
+function taskConflicts(value: z.infer<typeof taskMutation>, ctx: z.RefinementCtx) {
+  taskPlacementConflicts(value, ctx);
+  if (
+    (value.before !== undefined && value.after !== undefined) ||
+    ((value.before !== undefined || value.after !== undefined) &&
+      (value.project !== undefined ||
+        value.parent !== undefined ||
+        value.completed !== undefined ||
+        value.dropped !== undefined))
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Ordering cannot combine before/after or parent/project/completed/dropped arguments',
+    });
+  }
+}
+export const taskUpdate = taskMutation.superRefine(taskConflicts);
+export const taskEdit = taskMutation
+  .omit({ completed: true, dropped: true })
+  .superRefine(taskConflicts);
 const projectUpdate = z.strictObject({
   ...projectFields,
   completed: z.boolean().optional(),
@@ -114,7 +116,7 @@ const projectUpdate = z.strictObject({
     .describe('Place immediately before a sibling project by ID or unique name'),
   after: name.optional().describe('Place immediately after a sibling project by ID or unique name'),
 });
-export const projectMutation = projectUpdate.superRefine((value, ctx) => {
+function projectEditConflicts(value: z.infer<typeof projectUpdate>, ctx: z.RefinementCtx) {
   projectConflicts(value, ctx);
   if (
     (value.before !== undefined && value.after !== undefined) ||
@@ -126,10 +128,15 @@ export const projectMutation = projectUpdate.superRefine((value, ctx) => {
       message: 'Ordering cannot combine before/after or folder/status/completed arguments',
     });
   }
-});
-export const projectCreate = z
-  .strictObject({ ...projectFields, name })
-  .superRefine(projectConflicts);
+}
+export const projectMutation = projectUpdate.superRefine(projectEditConflicts);
+const projectCreation = z.strictObject({ ...projectFields, name });
+export const projectCreate = projectCreation.superRefine(projectConflicts);
+const projectState = { status: true, sequential: true, singleActionList: true } as const;
+export const projectEdit = projectUpdate
+  .omit({ ...projectState, completed: true })
+  .superRefine(projectEditConflicts);
+export const mcpProjectCreate = projectCreation.omit(projectState);
 export const tagCreate = z.strictObject({
   name,
   parent: location,
@@ -139,7 +146,14 @@ export const tagUpdate = z.strictObject({
   name: name.optional(),
   status: tagStatus.optional(),
   parent: location,
-  parentId: location,
+});
+export const folderUpdate = z.strictObject({
+  name: name.optional(),
+  parent: name
+    .nullable()
+    .optional()
+    .describe('Parent folder ID or unique name, or null for the library root'),
+  status: z.enum(['active', 'dropped']).optional(),
 });
 export const folderCreate = z.strictObject({
   name: name.describe('Folder name (exact match among direct children)'),
@@ -161,10 +175,11 @@ export const taskFilters = z.strictObject({
   tag: name.optional().describe('Filter by tag ID, name, or path'),
 });
 export const projectFilters = z.strictObject({
+  includeCompleted: z.boolean().optional().describe('Include completed projects'),
   includeDropped: z
     .boolean()
     .optional()
-    .describe('Include finished projects and projects in dropped folders'),
+    .describe('Include dropped projects and projects in dropped folders'),
   status: projectStatus.optional().describe('Filter by status'),
   folder: name.optional().describe('Filter by folder ID or name'),
 });

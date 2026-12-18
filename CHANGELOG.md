@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.0.0
+
+- MCP work transitions take only `idOrName`. Use `complete_task`, `drop_task`, `reopen_task`, `complete_project`, `drop_project`, `reopen_project`, or `hold_project`. Send edits separately. Project creation starts active.
+- Read MCP work state from `status` (`active`, `completed`, `dropped`, project-only `on hold`). Use project `type` on input and output. Use `parent` for tag moves.
+- Split `list_projects.includeCompleted` from `includeDropped`. The CLI also splits `--completed` from `--dropped`.
+- Call `list_perspective_tasks` with `idOrName`. Custom perspectives expose the stable identifier as `id` in MCP and the CLI.
+- `update_folder` and `of folder update` rename, move, drop or restore folders. Folder results include `parentId`. MCP folder creation returns the same fields as a lookup.
+
 ## 3.0.0
 
 - Breaking change. Every caller admitted by Cloudflare Access can reach the entire database under the listener's mode. Before upgrading, revoke access for any caller that needs folder restrictions. Per-caller configuration is no longer supported.

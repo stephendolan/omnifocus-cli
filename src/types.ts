@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type * as omni from './omni/runtime.js';
 import type {
+  folderUpdate,
   taskCreate,
   taskUpdate,
   projectCreate,
@@ -40,4 +41,5 @@ export type UpdateTaskOptions = z.input<typeof taskUpdate>;
 export type CreateProjectOptions = z.input<typeof projectCreate>;
 export type UpdateProjectOptions = z.input<typeof projectMutation>;
 export type CreateTagOptions = z.input<typeof tagCreate>;
+export type UpdateFolderOptions = z.input<typeof folderUpdate>;
 export type UpdateTagOptions = z.input<typeof tagUpdate>;

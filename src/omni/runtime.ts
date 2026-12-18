@@ -68,7 +68,6 @@ export interface TagChanges {
   name?: string;
   status?: TagStatusName;
   parent?: string | null;
-  parentId?: string | null;
 }
 
 export interface SerializedFolder {
@@ -77,6 +76,7 @@ export interface SerializedFolder {
   status: 'active' | 'dropped';
   effectivelyActive: boolean;
   parent: string | null;
+  parentId: string | null;
   projectCount: number;
   remainingProjectCount: number;
   folderCount: number;
@@ -383,10 +383,14 @@ export function projectType(project: Project): ProjectTypeName {
 
 /** A project that is neither dropped nor done, in a folder that is not dropped. */
 export function projectIsRemaining(project: Project): boolean {
-  if (project.status === Project.Status.Dropped || project.status === Project.Status.Done) {
-    return false;
-  }
-  return !project.parentFolder || project.parentFolder.effectiveActive;
+  return project.status !== Project.Status.Done && !projectIsEffectivelyDropped(project);
+}
+
+export function projectIsEffectivelyDropped(project: Project): boolean {
+  return (
+    project.status === Project.Status.Dropped ||
+    (project.parentFolder !== null && !project.parentFolder.effectiveActive)
+  );
 }
 
 // Serializers
@@ -442,6 +446,7 @@ export function serializeProject(project: Project) {
     name: project.name,
     note: project.note || null,
     status: projectStatusName(project.status),
+    effectivelyActive: project.task.effectiveActive,
     folder: parentFolder ? parentFolder.name : null,
     sequential: project.sequential,
     type: projectType(project),
@@ -464,6 +469,7 @@ export function serializeFolder(folder: Folder, includeDropped: boolean): Serial
     status: folder.status === Folder.Status.Active ? 'active' : 'dropped',
     effectivelyActive: folder.effectiveActive,
     parent: folder.parent ? folder.parent.name : null,
+    parentId: folder.parent ? folder.parent.id.primaryKey : null,
     projectCount: folder.projects.length,
     remainingProjectCount: folder.projects.filter(projectIsRemaining).length,
     folderCount: folder.folders.length,
@@ -549,8 +555,8 @@ export function commit(writes: ReversibleWrite[], lifecycle: CheckedWrite[]): vo
   }
 
   try {
+    for (const write of lifecycle) write.apply();
     for (const write of lifecycle) {
-      write.apply();
       if (!write.verify()) fail('verification_failed', `Write verification failed: ${write.field}`);
     }
   } catch (error) {
@@ -907,31 +913,35 @@ export function sectionsIn(folder: Folder | null): Array<Project | Folder> {
   return Array.from(folder ? folder.sections : library);
 }
 
-export function nextSection(project: Project): Project | Folder | null {
-  const sections = sectionsIn(project.parentFolder);
-  const index = indexOfObject(sections, project);
+export function sectionParent(section: Project | Folder): Folder | null {
+  return section instanceof Folder ? section.parent : section.parentFolder;
+}
+
+export function nextSection(section: Project | Folder): Project | Folder | null {
+  const sections = sectionsIn(sectionParent(section));
+  const index = indexOfObject(sections, section);
   return index === -1 ? null : (sections[index + 1] ?? null);
 }
 
-export function projectPlacementWrite(
-  project: Project,
+export function sectionPlacementWrite(
+  section: Project | Folder,
   destination: { folder: Folder | null } | { anchor: Project; before: boolean }
 ): ReversibleWrite {
-  const originalFolder = project.parentFolder;
-  const originalNext = nextSection(project);
+  const originalFolder = sectionParent(section);
+  const originalNext = nextSection(section);
   function isPlaced(): boolean {
-    if ('folder' in destination) return sameObject(project.parentFolder, destination.folder);
+    if ('folder' in destination) return sameObject(sectionParent(section), destination.folder);
     const { anchor, before } = destination;
-    if (!sameObject(project.parentFolder, originalFolder)) return false;
+    if (!sameObject(sectionParent(section), originalFolder)) return false;
     const sections = sectionsIn(originalFolder);
     const anchorIndex = indexOfObject(sections, anchor);
     const neighbor = sections[anchorIndex + (before ? -1 : 1)];
-    return anchorIndex !== -1 && sameObject(neighbor ?? null, project);
+    return anchorIndex !== -1 && sameObject(neighbor ?? null, section);
   }
   function isRestored(): boolean {
     return (
-      sameObject(project.parentFolder, originalFolder) &&
-      sameObject(nextSection(project), originalNext)
+      sameObject(sectionParent(section), originalFolder) &&
+      sameObject(nextSection(section), originalNext)
     );
   }
   return {
@@ -944,12 +954,12 @@ export function projectPlacementWrite(
           : destination.before
             ? destination.anchor.before
             : destination.anchor.after;
-      moveSections([project], position);
+      moveSections([section], position);
     },
     verify: isPlaced,
     undo() {
       if (isRestored()) return;
-      moveSections([project], originalNext?.before ?? originalFolder?.ending ?? library.ending);
+      moveSections([section], originalNext?.before ?? originalFolder?.ending ?? library.ending);
     },
     undone: isRestored,
   };
@@ -1054,9 +1064,9 @@ export function applyProjectChanges(project: Project, changes: ProjectChanges): 
   if (status !== undefined) {
     writes.push(propertyWrite(project, 'status', projectStatusNamed(status), 'status'));
   }
-  if (folder !== undefined) writes.push(projectPlacementWrite(project, { folder }));
+  if (folder !== undefined) writes.push(sectionPlacementWrite(project, { folder }));
   if (anchor) {
-    writes.push(projectPlacementWrite(project, { anchor, before: changes.before !== undefined }));
+    writes.push(sectionPlacementWrite(project, { anchor, before: changes.before !== undefined }));
   }
   if (requestedTags) {
     writes.push(tagsWrite(project, (tag) => project.addTag(tag), requestedTags));
@@ -1068,19 +1078,8 @@ export function applyProjectChanges(project: Project, changes: ProjectChanges): 
 export function applyTagChanges(tag: Tag, changes: TagChanges): void {
   // Every reference resolves before the first write.
   let parent: Tag | null | undefined;
-  if (changes.parent !== undefined || changes.parentId !== undefined) {
-    const named =
-      changes.parent === undefined ? undefined : changes.parent ? findTag(changes.parent) : null;
-    const identified =
-      changes.parentId === undefined
-        ? undefined
-        : changes.parentId
-          ? findTag(changes.parentId)
-          : null;
-    if (named !== undefined && identified !== undefined && !sameObject(named, identified)) {
-      fail('invalid', 'Conflicting parent and parentId');
-    }
-    parent = named === undefined ? identified : named;
+  if (changes.parent !== undefined) {
+    parent = changes.parent ? findTag(changes.parent) : null;
     for (let current = parent ?? null; current; current = current.parent) {
       if (sameObject(current, tag)) {
         fail('invalid', 'Cannot move a tag under itself or its descendant');
@@ -1201,10 +1200,7 @@ export function updateTask(args: { idOrName: string; changes: TaskChanges }) {
       fail('invalid', `${task.name} is a project; a task update cannot move or reorder it`);
     }
     if (args.changes.completed !== undefined || args.changes.dropped !== undefined) {
-      fail(
-        'invalid',
-        `${task.name} is a project; complete or drop it with a project update, not a task update`
-      );
+      fail('invalid', `${task.name} is a project; use the corresponding project action`);
     }
   }
   applyTaskChanges(task, args.changes);
@@ -1255,6 +1251,7 @@ export function countInboxTasks(): number {
 // Project operations
 
 export function listProjects(args: {
+  includeCompleted?: boolean;
   includeDropped?: boolean;
   status?: ProjectStatusName;
   folder?: string;
@@ -1264,8 +1261,9 @@ export function listProjects(args: {
   for (const project of flattenedProjects) {
     if (args.status) {
       if (projectStatusName(project.status) !== args.status) continue;
-    } else if (!args.includeDropped && !projectIsRemaining(project)) {
-      continue;
+    } else {
+      if (!args.includeCompleted && project.status === Project.Status.Done) continue;
+      if (!args.includeDropped && projectIsEffectivelyDropped(project)) continue;
     }
     if (folderFilter) {
       const folder = project.parentFolder;
@@ -1364,6 +1362,30 @@ export function createFolder(args: { name: string; parent?: string }) {
   return { ...serializeFolder(folder, false), alreadyExisted: existing !== null };
 }
 
+export function updateFolder(args: {
+  idOrName: string;
+  changes: { name?: string; parent?: string | null; status?: 'active' | 'dropped' };
+}) {
+  const folder = resolveFolder(args.idOrName);
+  const { name, status, parent } = args.changes;
+  const writes: ReversibleWrite[] = [];
+  if (name !== undefined) writes.push(propertyWrite(folder, 'name', name, 'name'));
+  if (status !== undefined) {
+    const value = status === 'active' ? Folder.Status.Active : Folder.Status.Dropped;
+    writes.push(propertyWrite(folder, 'status', value, 'status'));
+  }
+  if (parent !== undefined) {
+    const destination = parent === null ? null : resolveFolder(parent);
+    for (let current = destination; current; current = current.parent) {
+      if (sameObject(current, folder))
+        fail('invalid', 'Cannot move a folder under itself or its descendant');
+    }
+    writes.push(sectionPlacementWrite(folder, { folder: destination }));
+  }
+  commit(writes, []);
+  return serializeFolder(folder, false);
+}
+
 export function deleteFolder(args: { idOrName: string }) {
   const folder = resolveFolder(args.idOrName);
   if (folder.projects.length || folder.folders.length) {
@@ -1375,15 +1397,14 @@ export function deleteFolder(args: { idOrName: string }) {
 // Perspective operations
 
 export function listPerspectives() {
-  const results: Array<{ id: string; name: string; identifier?: string }> = [];
+  const results: Array<{ id: string; name: string }> = [];
   for (const name of ['Inbox', 'Flagged', 'Forecast', 'Projects', 'Tags', 'Nearby', 'Review']) {
     results.push({ id: name, name });
   }
   for (const perspective of Perspective.Custom.all) {
     results.push({
-      id: perspective.name,
+      id: perspective.identifier,
       name: perspective.name,
-      identifier: perspective.identifier,
     });
   }
   return results;
@@ -1407,10 +1428,7 @@ export function getPerspectiveTasks(args: { name: string }) {
     review: Perspective.BuiltIn.Review,
   };
   const key = args.name.toLowerCase();
-  const perspective = Object.hasOwn(builtIn, key)
-    ? builtIn[key]
-    : Perspective.Custom.byIdentifier(args.name) || Perspective.Custom.byName(args.name);
-  if (!perspective) fail('not_found', `Perspective not found: ${args.name}`);
+  const perspective = Object.hasOwn(builtIn, key) ? builtIn[key] : findCustomPerspective(args.name);
   frontWindow.perspective = perspective;
 
   const content = frontWindow.content;

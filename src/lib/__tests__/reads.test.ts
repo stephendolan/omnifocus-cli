@@ -210,6 +210,7 @@ describe('project reads', () => {
       note: null,
       status: 'active',
       folder: 'Area',
+      effectivelyActive: true,
       sequential: true,
       type: 'sequential',
       singleActionList: false,
@@ -237,7 +238,6 @@ describe('project reads', () => {
     expect(names(await of.listProjects({ includeDropped: true }))).toEqual([
       'Active',
       'Held',
-      'Done',
       'Orphaned',
       'Dropped',
     ]);
@@ -437,7 +437,7 @@ describe('perspective reads', () => {
         id: name,
         name,
       })),
-      { id: 'Muse', name: 'Muse', identifier: 'custom-1' },
+      { id: 'custom-1', name: 'Muse' },
     ]);
   });
 
