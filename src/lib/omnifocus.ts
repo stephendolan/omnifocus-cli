@@ -80,7 +80,7 @@ export class OmniFocus {
     if (timing) this.timings?.push(timing);
     const started = performance.now();
     const deadline = Date.now() + timeoutMs;
-    const script = wrapOmniScript(composeOmniScript(operation, args, deadline));
+    const script = wrapOmniScript(composeOmniScript(operation, args, deadline), timeoutMs);
     try {
       return decodeOmniResult<R>(await this.executeJXA(script, timeoutMs), timing);
     } catch (error) {

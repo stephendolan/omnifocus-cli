@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { OmniFocus } from '../omnifocus.js';
 import { AutomationPermissionError } from '../consent.js';
+import { jxaGlobals } from './fixtures/jxa-globals.js';
 import { mockJxaEnvironment } from './fixtures/mock-jxa.js';
 import { createDoctorCommand } from '../../commands/doctor.js';
 
@@ -22,7 +23,7 @@ function nativeBridge() {
 describe('Automation consent', () => {
   for (const status of [-1744, -1743, -600]) {
     it(`blocks Apple events on preflight status ${status}`, async () => {
-      const application = mock(() => ({ evaluateJavascript: () => '[]' }));
+      const createEvent = mock();
       const determine = mock(() => status);
       const of = new OmniFocus();
       of['executeJXA'] = async (script) =>
@@ -30,6 +31,7 @@ describe('Automation consent', () => {
           ObjC: nativeBridge(),
           $: {
             NSAppleEventDescriptor: {
+              appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID: createEvent,
               descriptorWithBundleIdentifier: (id: string) => {
                 expect(id).toBe('com.omnigroup.OmniFocus4');
                 return { aeDesc: 'target' };
@@ -37,47 +39,36 @@ describe('Automation consent', () => {
             },
             AEDeterminePermissionToAutomateTarget: determine,
           },
-          Application: application,
         });
       await expect(of.listPerspectives()).rejects.toThrow(`OF_AUTOMATION_PERMISSION:${status}`);
       expect(determine).toHaveBeenCalledWith('target', 0x2a2a2a2a, 0x2a2a2a2a, false);
-      expect(application).not.toHaveBeenCalled();
+      expect(createEvent).not.toHaveBeenCalled();
     });
   }
 
   it('allows the requested operation when preflight grants access', async () => {
     const of = new OmniFocus();
     const evaluate = mock(() => '{"ok":true,"value":[{"id":"Inbox","name":"Inbox"}]}');
-    of['executeJXA'] = async (script) =>
-      runInNewContext(script, {
-        ObjC: nativeBridge(),
-        $: {
-          NSAppleEventDescriptor: { descriptorWithBundleIdentifier: () => ({ aeDesc: {} }) },
-          AEDeterminePermissionToAutomateTarget: () => 0,
-        },
-        Application: () => ({ evaluateJavascript: evaluate }),
-      });
+    of['executeJXA'] = async (script) => runInNewContext(script, jxaGlobals(evaluate));
     expect(await of.listPerspectives()).toEqual([{ id: 'Inbox', name: 'Inbox' }]);
     expect(evaluate).toHaveBeenCalledTimes(1);
   });
 
   for (const requestConsent of [false, true]) {
-    it(`doctor passes askUserIfNeeded=${requestConsent} without creating an application`, async () => {
+    it(`doctor passes askUserIfNeeded=${requestConsent} without creating an event`, async () => {
       const of = new OmniFocus();
-      const application = mock(() => {
-        throw new Error('Unexpected Apple event');
-      });
+      const createEvent = mock();
       const determine = mock(() => 0);
       of['executeJXA'] = async (script) =>
         runInNewContext(script, {
           ObjC: nativeBridge(),
           $: {
             NSAppleEventDescriptor: {
+              appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID: createEvent,
               descriptorWithBundleIdentifier: () => ({ aeDesc: 'target' }),
             },
             AEDeterminePermissionToAutomateTarget: determine,
           },
-          Application: application,
         });
       expect(await of.checkConsent(requestConsent)).toEqual({
         status: 'granted',
@@ -87,7 +78,7 @@ describe('Automation consent', () => {
         promptRequested: requestConsent,
       });
       expect(determine).toHaveBeenCalledWith('target', 0x2a2a2a2a, 0x2a2a2a2a, requestConsent);
-      expect(application).not.toHaveBeenCalled();
+      expect(createEvent).not.toHaveBeenCalled();
     });
   }
 

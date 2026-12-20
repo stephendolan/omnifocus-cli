@@ -4,7 +4,9 @@
 
 ## How a call reaches OmniFocus
 
-`src/omni/runtime.ts` holds the code that runs inside OmniFocus, as type-checked functions. `composeOmniScript()` in `src/lib/bridge.ts` sends an operation's source text with its arguments as JSON, `wrapOmniScript()` wraps that in a JXA shim that hands it to OmniFocus's `evaluateJavascript`, and `runOsascript()` pipes the result to `osascript -l JavaScript -` over stdin, so concurrent calls, such as parallel MCP tool calls, never share a script file.
+`src/omni/runtime.ts` holds the code that runs inside OmniFocus, as type-checked functions. `composeOmniScript()` in `src/lib/bridge.ts` sends an operation's source text with its arguments as JSON. `wrapOmniScript()` wraps that in a JXA shim that sends the `OFOC/OFEJ` Apple event to the bundle descriptor checked by consent preflight. `runOsascript()` pipes the result to `osascript -l JavaScript -` over stdin, so concurrent calls never share a script file.
+
+Keep `Application('OmniFocus')` out of the bridge. Resolving the app display name and loading its scripting dictionary both query effective access rights (`ATTR_CMN_USERACCESS`) on the app bundle. Each lookup can stall for seconds. When `Server-Timing` shows a large gap between `bridge` and `omni`, sample the approved listener's child during a read before optimizing the database operation.
 
 - A runtime function reaches OmniFocus as its own text. It can use its parameters, other exported functions in `runtime.ts`, Omni Automation globals, and ECMAScript built-ins. Keep `runtime.ts` to exported functions and types: an import, a module-level constant, or an unexported helper exists in Node and is a ReferenceError inside OmniFocus.
 - `tsc -p src/omni`, part of `bun run typecheck`, checks the runtime against `src/types/omniautomation.d.ts` with no Node or Bun types in scope, so a property or global OmniFocus lacks is a type error. Declare a Database global in `src/omni/globals.ts` before using it.

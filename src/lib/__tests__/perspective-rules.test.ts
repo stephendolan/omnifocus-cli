@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { jxaGlobals } from './fixtures/jxa-globals.js';
 import { OmniFocus } from '../omnifocus.js';
 import { parsePerspectiveRules, type PerspectiveRulesDefinition } from '../perspective-rules.js';
 import { createPerspectiveCommand } from '../../commands/perspective.js';
@@ -31,25 +32,20 @@ function perspectiveDatabase() {
   ];
   const of = new OmniFocus();
   const execute = mock(async (script: string) =>
-    runInNewContext(script, {
-      ObjC: { import() {}, bindFunction() {} },
-      $: {
-        NSAppleEventDescriptor: { descriptorWithBundleIdentifier: () => ({ aeDesc: {} }) },
-        AEDeterminePermissionToAutomateTarget: () => 0,
-      },
-      Application: () => ({
-        evaluateJavascript: (omniScript: string) =>
-          runInNewContext(omniScript, {
-            Perspective: {
-              Custom: {
-                all: perspectives,
-                byIdentifier: (id: string) => perspectives.find((p) => p.identifier === id) ?? null,
-              },
-              BuiltIn: { all: [{ name: 'Localized Inbox' }] },
+    runInNewContext(
+      script,
+      jxaGlobals((omniScript) =>
+        runInNewContext(omniScript, {
+          Perspective: {
+            Custom: {
+              all: perspectives,
+              byIdentifier: (id: string) => perspectives.find((p) => p.identifier === id) ?? null,
             },
-          }),
-      }),
-    })
+            BuiltIn: { all: [{ name: 'Localized Inbox' }] },
+          },
+        })
+      )
+    )
   );
   of['executeJXA'] = execute;
   return { of, perspectives, execute };

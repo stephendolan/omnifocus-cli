@@ -16,14 +16,16 @@ export async function mockJxaEnvironment(options: { omniContext?: boolean } = {}
     ...process.env,
     PATH: `${directory}:${process.env.PATH}`,
   };
+  const entrypoints = [join(import.meta.dir, 'jxa-globals.ts')];
+  if (options.omniContext) entrypoints.push(join(import.meta.dir, 'omni-context.ts'));
+  const build = await Bun.build({
+    entrypoints,
+    outdir: directory,
+    target: 'node',
+    format: 'cjs',
+  });
+  if (!build.success) throw new Error(build.logs.join('\n'));
   if (options.omniContext) {
-    const build = await Bun.build({
-      entrypoints: [join(import.meta.dir, 'omni-context.ts')],
-      outdir: directory,
-      target: 'node',
-      format: 'cjs',
-    });
-    if (!build.success) throw new Error(build.logs.join('\n'));
     env.OF_TEST_OMNI_CONTEXT = join(directory, 'omni-context.js');
   }
   return {
