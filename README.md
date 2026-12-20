@@ -268,6 +268,8 @@ serialization. When one POST runs multiple bridge calls, their execution can
 overlap. Only `access` and `total` are reported for that request.
 The listener cannot measure the proxy, Cloudflare edge or tunnel.
 Use client timings for those costs.
+See the [v4.0.1 latency report](docs/mcp-latency.md) for an example of separating
+macOS metadata delays from time spent running an operation in OmniFocus.
 
 The initialize response advertises an original purple checkmark icon as embedded
 128×128 and 64×64 PNG data URIs in `serverInfo.icons`, for both stdio and HTTP.
