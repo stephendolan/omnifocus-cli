@@ -1,9 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { runInNewContext } from 'node:vm';
-import { composeOmniScript as compose, decodeOmniResult, runOsascript } from '../bridge.js';
+import {
+  composeOmniScript as compose,
+  decodeOmniResult,
+  runOsascript,
+  wrapOmniScript,
+} from '../bridge.js';
 import { AutomationPermissionError } from '../consent.js';
 import { OmniFocusError } from '../errors.js';
 import { noteText } from '../../omni/runtime.js';
+import { jxaGlobals } from './fixtures/jxa-globals.js';
 import { mockJxaEnvironment } from './fixtures/mock-jxa.js';
 
 function decodeFailure(output: string): OmniFocusError {
@@ -92,6 +98,34 @@ describe('composeOmniScript', () => {
     expect(error.code).toBe('script_error');
     expect(error.message).toContain('ReferenceError');
     expect(error.message).toContain('moveProjects');
+  });
+});
+
+describe('direct Apple event', () => {
+  it('sends a single text parameter and passes the timeout in seconds', () => {
+    const text = '🌏 "quoted"\n' + 'x'.repeat(65536);
+    const received: [string, number][] = [];
+    const result = runInNewContext(
+      wrapOmniScript(text, 60_000),
+      jxaGlobals((script, seconds) => {
+        received.push([script, seconds]);
+        return 'reply 🌏';
+      })
+    );
+    expect(received).toEqual([[text, 60]]);
+    expect(result).toBe('reply 🌏');
+  });
+
+  it('distinguishes send errors, application errors and missing replies', () => {
+    const script = wrapOmniScript('unused');
+    const empty = () => undefined;
+    expect(() => runInNewContext(script, jxaGlobals(empty, { sendError: -1712 }))).toThrow(
+      'OF_APPLE_EVENT:-1712'
+    );
+    expect(() => runInNewContext(script, jxaGlobals(empty, { replyError: -1708 }))).toThrow(
+      'OF_APPLE_EVENT:-1708'
+    );
+    expect(() => runInNewContext(script, jxaGlobals(empty))).toThrow('no Apple event result');
   });
 });
 
@@ -196,6 +230,21 @@ describe('runOsascript (mock executable, no Apple events)', () => {
       statusCode: 504,
       message:
         'OmniFocus automation did not respond within 20ms. Check OmniFocus and macOS Automation permissions in this login session.',
+    });
+  });
+
+  it('treats a native event timeout like a process timeout and other errors as bridge failures', async () => {
+    const failedEvent = (code: number) =>
+      failure(runOsascript(`throw new Error('OF_APPLE_EVENT:${code}')`));
+    expect(await failedEvent(-1712)).toMatchObject({
+      code: 'timeout',
+      statusCode: 504,
+      changes: 'unknown',
+    });
+    expect(await failedEvent(-1708)).toMatchObject({
+      code: 'bridge_error',
+      statusCode: 502,
+      changes: 'unknown',
     });
   });
 

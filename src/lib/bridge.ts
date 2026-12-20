@@ -32,14 +32,32 @@ export function composeOmniScript<A>(
   return `${RUNTIME_SOURCE}\n(${String(runtime.invoke)})(${String(operation)}, JSON.parse(${encodedArgs}), ${deadline});`;
 }
 
-/** Wraps an Omni Automation script in the JXA that hands it to OmniFocus. */
-export function wrapOmniScript(omniScript: string): string {
+function fourCharCode(code: string): number {
+  return Buffer.from(code, 'ascii').readUInt32BE();
+}
+
+// OmniFocus.sdef defines "evaluate javascript" as OFOC/OFEJ with a text direct
+// parameter. Reuse the preflight target to avoid JXA resolving the application
+// and loading its scripting dictionary for every call.
+export function wrapOmniScript(omniScript: string, timeoutMs = DEFAULT_TIMEOUT_MS): string {
   return `
     ${consentPreflight()}
-    const app = Application('OmniFocus');
-    app.includeStandardAdditions = true;
-    const result = app.evaluateJavascript(${JSON.stringify(omniScript)});
-    result;
+    const descriptor = $.NSAppleEventDescriptor;
+    const directObject = ${fourCharCode('----')};
+    const request = descriptor.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+      ${fourCharCode('OFOC')}, ${fourCharCode('OFEJ')}, target, -1, 0
+    );
+    request.setParamDescriptorForKeyword(descriptor.descriptorWithString(${JSON.stringify(omniScript)}), directObject);
+    const error = Ref();
+    const reply = request.sendEventWithOptionsTimeoutError(
+      $.NSAppleEventSendWaitForReply | $.NSAppleEventSendNeverInteract, ${timeoutMs / 1000}, error
+    );
+    if (reply.isNil()) throw new Error('OF_APPLE_EVENT:' + error[0].code);
+    const failure = reply.paramDescriptorForKeyword(${fourCharCode('errn')});
+    if (!failure.isNil() && failure.int32Value !== 0) throw new Error('OF_APPLE_EVENT:' + failure.int32Value);
+    const result = reply.paramDescriptorForKeyword(directObject);
+    if (result.isNil()) throw new Error('OmniFocus returned no Apple event result');
+    ObjC.unwrap(result.stringValue);
   `.trim();
 }
 
@@ -69,7 +87,8 @@ export async function runOsascript(
         { cause: error }
       );
     }
-    if (failure.killed) {
+    // errAETimeout must hold the same execution gate as a child process timeout.
+    if (failure.killed || /OF_APPLE_EVENT:-1712\b/.test(failure.stderr ?? '')) {
       throw new OmniFocusError(
         'timeout',
         `OmniFocus automation did not respond within ${timeoutMs}ms. Check OmniFocus and macOS Automation permissions in this login session.`,

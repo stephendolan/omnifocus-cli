@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.1
+
+- Send the evaluate JavaScript command directly to the OmniFocus bundle after the Automation permission check. This avoids two app metadata lookups that added nearly 12 seconds to each CLI or MCP call on an affected Mac.
+
 ## 4.0.0
 
 - MCP work transitions take only `idOrName`. Use `complete_task`, `drop_task`, `reopen_task`, `complete_project`, `drop_project`, `reopen_project`, or `hold_project`. Send edits separately. Project creation starts active.
